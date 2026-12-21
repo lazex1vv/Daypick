@@ -311,6 +311,8 @@ sealed partial class Shell
         Window? dialog = null;
         foreach (var e in w.Current.Rows("events").Reverse().Where(e => branch == null || e.Text("branch") == branch.Text("id")))
         {
+            if (selectedAssignees.Count > 0 && !(e["task"] is JsonObject task && task.MatchesAssignees(selectedAssignees)))
+                continue;
             var label = e.Text("kind") + "   " + e.Text("title") + "  " + e["author"]?["github"].Text("login");
             if (e["task"] is JsonObject t)
             {

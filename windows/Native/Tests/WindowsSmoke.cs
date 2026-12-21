@@ -24,6 +24,29 @@ sealed partial class Shell
         Check(window.page==0 && window.left.IsVisible && !window.right.IsVisible,"Initial panel visibility");
         Check(Descendants<Border>(window.center).Count(b=>b.Width==256)>=3,"Board columns");
         var card=window.Scope().First();
+        var teammate=window.Scope().Skip(1).First();
+        window.w.State["account"]=Obj(new { user=new { id=101,login="test-zoe" } });
+        card.Item["assignee"]=Obj(new { id=101,login="test-zoe" });
+        teammate.Item["assignee"]=Obj(new { id=102,login="test-alice" });
+        window.Render();window.UpdateLayout();
+        Descendants<Button>(window.bar).Single(b=>b.ToolTip as string==lang.Get("按人员筛选"))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var popup=window.assigneePicker ?? throw new Exception("Assignee filter popup");
+        popup.Child.UpdateLayout();
+        var choices=Descendants<CheckBox>(popup.Child).ToArray();
+        Check(choices.Length==2 && System.Windows.Automation.AutomationProperties.GetName(choices[0])=="@test-zoe",
+            "Signed-in account first in assignee choices");
+        choices[0].IsChecked=true;
+        choices[0].RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        Check(window.Scope().Single().Id==card.Id && popup.IsOpen,"Assignee filter keeps popup open");
+        choices[1].IsChecked=true;
+        choices[1].RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+        Check(window.Scope().Select(c=>c.Id).ToHashSet().SetEquals(new[]{card.Id,teammate.Id}),"Assignee multi-select");
+        Descendants<Button>(popup.Child).Single(b=>b.Content as string==lang.Get("清除筛选"))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(window.Scope().Count>2,"Clear assignee filter");
+        popup.IsOpen=false;
+        window.w.State.Remove("account");
         window.Inspect(card);window.UpdateLayout();
         Check(window.left.ActualWidth==244 && window.right.ActualWidth==244,"Panel dimensions");
         var field=Descendants<TextBox>(window.right).First(t=>t.Text==card.Item.Text("title"));

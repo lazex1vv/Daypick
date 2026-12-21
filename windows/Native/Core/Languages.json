@@ -489,5 +489,9 @@
   "确定删除标签「{0}」？将影响 {1} 个任务。": ["Delete “{0}” from {1} tasks?", "確定刪除標籤「{0}」？將影響 {1} 個任務。"],
   "新建私有仓库": ["New private repository", "新增私有儲存庫"],
   "创建仓库并关联？": ["Create and connect this repository?", "建立儲存庫並關聯？"],
-  "打开旧版导出的加密备份，导入后重新登录并关联仓库。": ["Open a backup exported by the previous version, then sign in again and reconnect your repositories.", "開啟舊版匯出的加密備份，匯入後重新登入並關聯儲存庫。"]
+  "打开旧版导出的加密备份，导入后重新登录并关联仓库。": ["Open a backup exported by the previous version, then sign in again and reconnect your repositories.", "開啟舊版匯出的加密備份，匯入後重新登入並關聯儲存庫。"],
+  "按人员筛选": ["Filter by assignee", "依人員篩選"],
+  "按人员筛选，已选 {0} 人": ["Filter by assignee, {0} selected", "依人員篩選，已選 {0} 人"],
+  "清除筛选": ["Clear filter", "清除篩選"],
+  "暂无可筛选人员": ["No people to filter by", "暫無可篩選人員"]
 }

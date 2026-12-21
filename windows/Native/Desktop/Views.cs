@@ -14,7 +14,8 @@ sealed partial class Shell
             foreach (var closed in w.Current.Rows("history").Where(b => b.Text("state") == "completed"))
             {
                 lanes.Add(closed);
-                cards.AddRange(closed.Rows("tasks").Select(t => new Card(w.Current, closed, t, true)));
+                cards.AddRange(closed.Rows("tasks").Where(t => t.MatchesAssignees(selectedAssignees))
+                    .Select(t => new Card(w.Current, closed, t, true)));
             }
         var dates = cards.SelectMany(c => new[] { c.Deadline, c.Item.Created() }).OfType<DateTime>().Distinct().Order().ToList();
         var positions = new Dictionary<DateTime, double>();
@@ -148,7 +149,8 @@ sealed partial class Shell
         var annual = cards.Where(c => c.Deadline == null || c.Deadline.Value.Year == cursor.Year).ToList();
         nav.Children.Add(Label(L("截止日期") + "  " + annual.Count(c => c.Deadline != null), 12, Muted));
         panel.Children.Add(nav);
-        int band = Math.Max(2, Cards(w.Current, branch).SelectMany(c => c.Item.People()).Select(p => p.Num("id")).Distinct().Count());
+        int band = Math.Max(2, Cards(w.Current, branch).Where(c => c.Item.MatchesAssignees(selectedAssignees))
+            .SelectMany(c => c.Item.People()).Select(p => p.Num("id")).Distinct().Count());
         var first = new DateTime(cursor.Year, 1, 1);
         int shift = ((int)first.DayOfWeek + 6) % 7;
         var calendar = new Canvas { Width = 968, Height = 158 };

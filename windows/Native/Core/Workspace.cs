@@ -42,6 +42,8 @@ public static class Data
         if (t["assignee"] is JsonObject first) yield return first;
         foreach (var other in t.Rows("additionalAssignees")) yield return other;
     }
+    public static bool MatchesAssignees(this JsonObject task, IReadOnlySet<long> ids) =>
+        ids.Count == 0 || task.People().Any(person => ids.Contains(person.Num("id")));
     public static readonly Dictionary<string, string> Icons = new()
     {
         ["clock"] = "◷",

@@ -25,6 +25,13 @@ Check(w.Current.Text("name") == "Quick Start" && Languages.FromCulture("zh-HK") 
 lang.Choice = "zh-Hant";
 Check(lang.Get("看板") == "看板" && w.Current.Text("name") == "Quick Start", "Language changed data");
 var line = w.Current;
+var assigned = Obj(new { assignee = new { id = 101, login = "test-alice" },
+    additionalAssignees = new[] { new { id = 102, login = "test-bob" } } });
+var unassigned = new JsonObject();
+Check(assigned.MatchesAssignees(new HashSet<long> { 102, 103 }) &&
+    !assigned.MatchesAssignees(new HashSet<long> { 103 }) &&
+    !unassigned.MatchesAssignees(new HashSet<long> { 101 }) &&
+    unassigned.MatchesAssignees(new HashSet<long>()), "Assignee filter matches any selected ID, including secondary assignees");
 var first = Cards(line).First();
 var originalTag = first.Item.Rows("tags").First().Text("name");
 var snapshots = line.ArrayOf("events").DeepClone().AsArray();

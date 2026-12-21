@@ -27,6 +27,14 @@ sealed partial class Shell
     IEnumerable<JsonObject> Repos => w.State.Rows("repos").Where(r => r.Num("owner") == w.User.Num("id"));
     JsonObject Connected(JsonObject link) => Repos.First(r => r.Text("name") == link.Text("repo"));
     Repository OpenRepo(JsonObject r) => new(Client, r.Text("name"), r.Text("pass"));
+    readonly Dictionary<(long account, long repo), List<JsonObject>> assigneeRosters = [];
+    async Task<List<JsonObject>> ReadCollaborators(JsonObject repo)
+    {
+        var key = (w.User.Num("id"), repo.Num("id"));
+        var people = (await Client.Pages("/repos/" + repo.Text("name") + "/collaborators")).Cast<JsonObject>().ToList();
+        assigneeRosters[key] = people;
+        return people;
+    }
     void StartMonitoring()
     {
         poll.Tick += async (_, _) => await Poll();
@@ -413,7 +421,7 @@ sealed partial class Shell
     async Task PeoplePanel(JsonObject r)
     {
         var repo = OpenRepo(r); var info = await repo.Info(r.Num("id"));
-        var people = await Client.Pages("/repos/" + r.Text("name") + "/collaborators");
+        var people = await ReadCollaborators(r);
         var form = Stack();
         foreach (var p in people) form.Children.Add(Label(p.Text("login") + "   ·   " + p.Text("role_name")));
         if (info["permissions"]?["admin"]?.GetValue<bool>() == true && info["permissions"]?["push"]?.GetValue<bool>() == true)
@@ -445,7 +453,7 @@ sealed partial class Shell
         {
             var link = w.Link!; var r = Connected(link);
             await OpenRepo(r).Info(r.Num("id"));
-            var roster = (await Client.Pages("/repos/" + r.Text("name") + "/collaborators")).Cast<JsonObject>().ToArray();
+            var roster = await ReadCollaborators(r);
             var form = Stack();
             var choices = roster.Select(p => new CheckBox
             {

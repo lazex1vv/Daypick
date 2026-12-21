@@ -125,13 +125,21 @@ sealed partial class Shell : Window
         resources["Ink"] = Ink; resources["Fill"] = Fill;
         if (branch != null && !w.Current.Rows("branches").Contains(branch)) branch = null;
         if (selected != null && !w.Lines.Contains(selected.Line)) selected = null;
+        UpdateAssigneeFilterScope();
         bar.Content = Toolbar();
         left.Children.Clear(); left.Children.Add(Box(Sidebar(), Surface));
-        DrawCenter();
-        right.Children.Clear(); right.Children.Add(Box(Inspector(), Surface, 12));
+        DrawTaskPanels();
         Panels();
     }
-    List<Card> Scope() => Cards(w.Current, branch).Where(c => page is not (0 or 2) || filter < 0 || c.Item.Num("priority") == filter).ToList();
+    void DrawTaskPanels()
+    {
+        if (selectedAssignees.Count > 0 && selected?.Item.MatchesAssignees(selectedAssignees) != true)
+            selected = details ? Scope().FirstOrDefault() : null;
+        DrawCenter();
+        right.Children.Clear(); right.Children.Add(Box(Inspector(), Surface, 12));
+    }
+    List<Card> Scope() => Cards(w.Current, branch).Where(c => c.Item.MatchesAssignees(selectedAssignees) &&
+        (page is not (0 or 2) || filter < 0 || c.Item.Num("priority") == filter)).ToList();
     void DrawCenter()
     {
         center.Children.Clear();
@@ -161,6 +169,7 @@ sealed partial class Shell : Window
         var a = Stack(true);
         a.Children.Add(Btn("◧", () => { if (details && ActualWidth < 1064) { details = false; sidebar = true; } else sidebar = !sidebar; Panels(); }, false, L("显示边栏")));
         var story = PopupButton(w.Current.Text("name") + "  ⌄", Stories); story.MaxWidth = 200; a.Children.Add(story);
+        a.Children.Add(AssigneeFilterButton());
         Add(grid, a, 0);
         var mid = Stack(true);
         for (int i = 0; i < 4; i++)
