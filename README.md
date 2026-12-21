@@ -10,7 +10,7 @@ Daypick 是一款可以离线使用的 macOS 任务管理应用。用看板推�
 
 ## 源码公开及使用声明
 
-Daypick 的源码公开，仅供非商业用途。不得将本项目或其源码用于商业用途。
+Daypick 的源码公开，使用、修改和分发依据 [PolyForm Noncommercial License 1.0.0](LICENSE)。具体许可范围和条件以 LICENSE 为准；该许可证不是开源许可证。
 
 ## 让 AI 帮你安装和初始化
 
