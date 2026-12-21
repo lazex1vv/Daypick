@@ -6,7 +6,7 @@
     <UseWPF>true</UseWPF>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>Daypick.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.1.0-beta-1</Version>
     <DaypickBuild>1</DaypickBuild>
     <Description>Daypick for Windows</Description>
   </PropertyGroup>

@@ -128,6 +128,12 @@ def verify_native(runtime):
             raise ValueError('Windows x64 executable expected')
 
 
+def build_environment():
+    # Make exports command-line arguments. MSBuild treats VERSION as the
+    # Version property of every referenced project, including the raw "v" prefix.
+    return {k: v for k, v in os.environ.items() if k.upper() not in ('VERSION', 'BUILD')}
+
+
 def package(version, release=False):
     snapshot = PROJECT.read_bytes()
     current, build, _ = settings(snapshot)
@@ -151,7 +157,8 @@ def package(version, release=False):
         subprocess.run([dotnet, 'publish', str(PROJECT),
                         '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
                         '-p:DebugType=None', '-p:DebugSymbols=false',
-                        '--artifacts-path', str(work / 'artifacts'), '-o', str(runtime)], check=True)
+                        '--artifacts-path', str(work / 'artifacts'), '-o', str(runtime)],
+                       env=build_environment(), check=True)
         if PROJECT.read_bytes() != snapshot:
             raise ValueError('编译期间 Windows 工程版本已改变，请重新打包。')
         verify_native(runtime)
@@ -175,7 +182,7 @@ def package(version, release=False):
                 cmd = ['xcrun', 'swift', str(ROOT / 'macos/SignUpdate.swift'), str(update), public]
             else:
                 cmd = [dotnet, 'run', '--project', str(HERE / 'Native/Sign'), '--', str(update), public]
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, env=build_environment(), check=True)
             signature = update.with_suffix('.zip.sig')
             if signature.stat().st_size != 64 or sha(output) != sha(update):
                 raise ValueError('Windows 更新包签名验证失败。')

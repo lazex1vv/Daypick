@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>1</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>DaypickGitHubClientID</key>
 	<string>Ov23liPsPZqzdo0TjsPT</string>
 	<key>DaypickUpdatePublicKey</key>
@@ -30,5 +30,7 @@
 	<string>NSApplication</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
+	<key>DaypickUpdateChannel</key>
+	<string>beta</string>
 </dict>
 </plist>

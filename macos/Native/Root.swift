@@ -450,6 +450,7 @@ private struct FlatToolbarItem<Content: View>: ToolbarContent {
 struct ToastOverlay: View {
   @EnvironmentObject private var store: Store
   let message: AppToast?
+  @State private var renewing = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private let rowHeight: CGFloat = 18
 
@@ -471,20 +472,35 @@ struct ToastOverlay: View {
           if message.kind == .undo {
             Button(L("撤销")) { store.undo(from: message.id) }
               .buttonStyle(.link).fixedSize().frame(height: rowHeight).padding(.leading, 6)
+          } else if message.renewalAccountID != nil {
+            Button(L("重新授权")) {
+              if store.beginToastRenewal(message.id) { renewing = true }
+            }
+            .buttonStyle(.link).fixedSize().frame(height: rowHeight).padding(.leading, 6)
+            .disabled(store.busy)
           }
         }
         .font(DaypickStyle.heading).controlSize(.small)
         .padding(.vertical, 9).padding(.horizontal, 14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
-        .accessibilityElement(children: message.kind == .undo ? .contain : .combine)
+        .accessibilityElement(children: message.interactive ? .contain : .combine)
         .id(message.id)
         .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
       }
     }
-    .frame(maxWidth: 300, alignment: .trailing).padding(16)
-    .allowsHitTesting(message?.kind == .undo)
+    .frame(maxWidth: message?.renewalAccountID == nil ? 300 : 360, alignment: .trailing).padding(16)
+    .allowsHitTesting(message?.interactive == true)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: message?.id)
+    .sheet(isPresented: $renewing) {
+      GitHubLoginPanel(renew: true, cancel: { renewing = false }) {
+        renewing = false
+        store.monitorRepository()
+        store.showToast(L("已重新授权，请再次更新。"), kind: .success)
+      }
+      .font(DaypickStyle.body).padding(24).frame(width: 480)
+      .interactiveDismissDisabled()
+    }
   }
 }
 

@@ -103,18 +103,18 @@ private actor InvitationServer {
       catch { precondition(error.localizedDescription.contains(text)) }
     }
     for invalid in ["@../user", "name?value", "a b", "github_pat_secret", ""] {
-      await fails("用户名") { _ = try await service.lookup(invalid, token: token) }
+      await fails("用户名") { _ = try await service.lookup(invalid, token: .direct(token)) }
     }
-    await fails("找不到") { _ = try await service.lookup("missing", token: token) }
-    await fails("管理权限") { _ = try await service.pending(repo, token: "gho_read") }
-    let user = try await service.lookup(" @octocat ", token: token)
+    await fails("找不到") { _ = try await service.lookup("missing", token: .direct(token)) }
+    await fails("管理权限") { _ = try await service.pending(repo, token: .direct("gho_read")) }
+    let user = try await service.lookup(" @octocat ", token: .direct(token))
     precondition(user.id == 583231 && user.label == "@octocat")
     await fails("账号已变更") {
       _ = try await store.manageInvitation(.send(GitHubMember(id: 4, login: user.login)), for: repo)
     }
     let sent = try await store.manageInvitation(.send(user), for: repo)
     precondition(sent.contains("等待"))
-    let pending = try await service.pending(repo, token: token)
+    let pending = try await service.pending(repo, token: .direct(token))
     precondition(pending.map(\.id) == [31, 47] && pending[1].invitee == user)
     await fails("待接受") { _ = try await store.manageInvitation(.send(user), for: repo) }
     try await store.refreshMembers()
@@ -122,7 +122,7 @@ private actor InvitationServer {
     let cached = try String(contentsOf: store.root.appendingPathComponent("collaboration.json"), encoding: .utf8)
     precondition(!cached.contains("octocat") && !cached.contains(token))
     _ = try await store.manageInvitation(.cancel(pending[1]), for: repo)
-    let left = try await service.pending(repo, token: token)
+    let left = try await service.pending(repo, token: .direct(token))
     precondition(left.map(\.id) == [31])
     await fails("失效") { _ = try await store.manageInvitation(.cancel(pending[1]), for: repo) }
     _ = try await store.manageInvitation(.send(user), for: repo)
@@ -178,7 +178,7 @@ private actor InvitationServer {
     let first = try GitHubRepository("Example/First"), second = try GitHubRepository("Example/Second")
     for pat in ["ghp_fixture", "github_pat_fixture"] {
       do {
-        _ = try await service.viewer(token: pat)
+        _ = try await service.viewer(token: .direct(pat))
         fatalError("PAT passed validation")
       } catch is MemberService.InvalidCredential {}
     }
@@ -295,7 +295,7 @@ private actor InvitationServer {
     precondition(store.profile.directory?.members.map(\.id) == [20, 10, 30])
     for bad in ["gho_invalid", "gho_denied", "workspace-password", "ghp_legacy", "github_pat_legacy"] {
       do {
-        _ = try await service.load(try GitHubRepository(address), token: bad)
+        _ = try await service.load(try GitHubRepository(address), token: .direct(bad))
         fatalError("Invalid credentials were accepted")
       } catch {
         precondition(!error.localizedDescription.contains(bad))
@@ -790,13 +790,15 @@ private actor InvitationServer {
       }
       var values = [KeychainItem: Data]()
       var prompts = [KeychainItem]()
+      var silentWrites = 0
       var rejectRead = false, rejectWrite = false, rejectCleanup = false
       func data(_ key: KeychainItem, interactive: Bool) throws -> Data? {
         if interactive { prompts.append(key) }
         if rejectRead { throw URLError(.cancelled) }
         return values[key]
       }
-      func store(_ data: Data, at key: KeychainItem, replacing: Bool) throws {
+      func store(_ data: Data, at key: KeychainItem, replacing: Bool, interactive: Bool) throws {
+        if !interactive { silentWrites += 1 }
         guard !rejectWrite, replacing == (values[key] != nil) else { throw URLError(.cannotWriteToFile) }
         values[key] = data
       }
@@ -857,6 +859,13 @@ private actor InvitationServer {
     try seed.memberService.browserSecrets.write("other login", for: "19")
     try seed.memberService.invitationSecrets.write("invitation", for: "17")
     precondition(items.values.count == 1)
+    items.prompts = []
+    let rotating = client().memberService.browserSecrets
+    let rotated = try rotating.replace("browser", with: "new", for: "17")
+    let stale = try rotating.replace("browser", with: "stale", for: "17")
+    precondition(rotated && !stale && items.silentWrites == 1 && items.prompts.isEmpty)
+    try check(client().memberService.browserSecrets.read("17", allowingInteraction: false), "new")
+    try rotating.write("browser", for: "17")
     let denied = client()
     items.prompts = []
     items.rejectRead = true
@@ -1047,6 +1056,7 @@ private actor InvitationServer {
     try await checkInbox(root, address: address)
     try await checkInvitationJoin(root, address: address)
     try await checkBrowserLogin(root)
+    try await checkRotation(root)
     try checkAccountSignOut(root)
     try await checkStoryUpdates(root)
     try await checkMultipleRepositories(root)

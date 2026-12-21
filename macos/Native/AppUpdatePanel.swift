@@ -78,7 +78,8 @@ struct AppUpdatePanel: View {
           Button(L("使用 %1$@ 读取 Daypick 私有发布", store.accountLabel(account, for: store.storyRepository))) {
             Task {
               do {
-                let value = try await store.verifiedLoginToken(for: account)
+                let credential = try await store.verifiedLoginToken(for: account)
+                let value = try await store.memberService.sessions.resolve(credential, service: store.memberService)
                 try Task.checkCancellation()
                 guard case .appUpdate = store.panel else { return }
                 token = value

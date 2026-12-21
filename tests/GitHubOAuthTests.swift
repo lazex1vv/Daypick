@@ -1,6 +1,8 @@
 import Foundation
 
 private actor DeviceServer {
+  static let repositoryCredential = "gho_repository"
+
   var waits = [Int]()
   var requests = 0
   var deviceRequests = 0
@@ -37,7 +39,8 @@ private actor DeviceServer {
       precondition(fields["client_id"] == "Ov23li1234567890abcd" && fields["client_secret"] == nil)
       if url.path == "/login/device/code" {
         deviceRequests += 1
-        scope = fields["scope"]!
+        precondition(fields["scope"]!.hasSuffix(" offline_access"))
+        scope = String(fields["scope"]!.dropLast(" offline_access".count))
         precondition(fields.count == 2 && ["repo:invite", "repo", "repo read:org"].contains(scope))
         response = #"{"user_code":"AB12-CD34","device_code":"private+device","interval":5,"expires_in":900,"verification_uri":"\#(verification)"}"#
       } else {
@@ -46,7 +49,7 @@ private actor DeviceServer {
         if !replies.isEmpty {
           response = replies.removeFirst()
         } else {
-          let token = scope == "repo:invite" ? "gho_login" : "gho_repository"
+          let token = scope == "repo:invite" ? "gho_login" : Self.repositoryCredential
           let granted = scope == "repo read:org" ? "read:org,repo" : scope
           response = #"{"access_token":"\#(token)","token_type":"bearer","scope":"\#(granted)"}"#
         }
@@ -122,6 +125,11 @@ extension RepositorySyncTests {
         fatalError("Invalid browser authorization succeeded")
       } catch { precondition(secrets.read("30") == nil && local.inbox.viewer == nil) }
     }
+    await server.prepare([#"{"access_token":"gho_login","token_type":"bearer","scope":"repo:invite","expires_in":28800}"#])
+    do {
+      try await local.authorizeGitHub(login) { _ in }
+      fatalError("Incomplete rotating credential saved as a permanent login")
+    } catch { precondition(secrets.read("30") == nil) }
     await server.prepare(unsafe: true)
     do {
       try await local.authorizeGitHub(login) { _ in fatalError("Untrusted verification URL") }
@@ -327,7 +335,7 @@ extension RepositorySyncTests {
     let collaborationRestarted = Store(root: combinedFolder, syncService: service, memberService: combinedMember)
     precondition(collaborationRestarted.profile.directory?.usesBrowserAuthorization == true)
     let memberToken = try await collaborationRestarted.memberToken(for: repo)
-    precondition(memberToken == "gho_repository" && memberSecrets.readCount == 0)
+    precondition(memberToken == .direct("gho_repository") && memberSecrets.readCount == 0)
     precondition(!collaborationRestarted.canReuseLoginForMembers(at: repo.https))
     // Simulate an already consented repository whose first roster fetch never finished.
     let savedProfile = collaborationRestarted.profile
@@ -363,7 +371,30 @@ extension RepositorySyncTests {
     await combinedServer.expireCredential()
     await collaborationRestarted.inbox.refresh()
     precondition(collaborationRestarted.inbox.needsBrowserReauthorization)
+    let target = StoryTarget(address: repo.https, id: first.id)
+    let beforeRenewal = try Data(contentsOf: collaborationRestarted.file)
+    let approvals = collaborationRestarted.profile.browserRepositories
+    for failure in [GitFailure.authorization, .denied, .network, .httpsCredentials] {
+      let failing = SyncService(secrets: passwords) { _, _ in throw failure }
+      let failed = Store(root: combinedFolder, syncService: failing, memberService: combinedMember)
+      await failed.updateStory(target)
+      guard let warning = failed.toast else { fatalError("Missing sync warning") }
+      precondition(warning.kind == .warning && warning.text.contains(failure.localizedDescription))
+      precondition(failed.panel == nil && failed.error == nil && !failed.busy)
+      precondition(warning.interactive == (failure == .authorization))
+      precondition(failed.beginToastRenewal(warning.id) == (failure == .authorization))
+      precondition(!failed.beginToastRenewal(warning.id))
+    }
+    collaborationRestarted.showSyncFailure(MemberService.InvalidCredential())
+    let stale = collaborationRestarted.toast!.id
+    collaborationRestarted.showToast("next", kind: .success)
+    precondition(!collaborationRestarted.beginToastRenewal(stale))
+    collaborationRestarted.rejectedCredentials.insert(repo.https)
     try await collaborationRestarted.authorizeGitHub(combinedAccess, renew: true) { _ in }
+    precondition(!collaborationRestarted.inbox.needsBrowserReauthorization)
+    precondition(collaborationRestarted.rejectedCredentials.isEmpty)
+    let afterRenewal = try Data(contentsOf: collaborationRestarted.file)
+    precondition(beforeRenewal == afterRenewal && approvals == collaborationRestarted.profile.browserRepositories)
     await collaborationRestarted.inbox.refresh()
     precondition(!collaborationRestarted.inbox.needsBrowserReauthorization)
     try await collaborationRestarted.refreshMembers()
@@ -513,5 +544,128 @@ extension RepositorySyncTests {
     let after = try Data(contentsOf: restarted.file)
     precondition(local == after && restarted.draft == "keep" && invitations.read("31") == nil)
     print("Account sign-out, stale confirmation, rollback, aliases, private and cross-account drafts passed")
+  }
+}
+
+private actor RotationServer {
+  enum Mode { case normal, offline, revoked, rejectAll, forbidden, logout }
+  private var mode = Mode.normal
+  private var rotations = 0
+  private var requests = 0
+  private var next = 0
+  func set(_ mode: Mode) { self.mode = mode }
+  func check(_ refreshes: Int, _ calls: Int) {
+    precondition(refreshes == rotations && requests == calls, "refreshes \(rotations), API calls \(requests)")
+  }
+
+  func fetch(_ request: URLRequest, keys: TestSecrets) async throws -> (Data, URLResponse) {
+    let url = request.url!
+    var status = 200
+    let body: String
+    if url.host == "github.com" {
+      precondition(url.absoluteString == "https://github.com/login/oauth/access_token")
+      precondition(request.httpMethod == "POST" && request.value(forHTTPHeaderField: "Authorization") == nil)
+      let form = String(decoding: request.httpBody!, as: UTF8.self)
+      let fields = URLComponents(string: "?" + form)!.queryItems!
+      precondition(Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value!) }) == [
+        "client_id": "Ov23li1234567890abcd", "grant_type": "refresh_token", "refresh_token": "ghr_\(next)",
+      ])
+      rotations += 1
+      try await Task.sleep(for: .milliseconds(30))
+      if mode == .offline { throw URLError(.notConnectedToInternet) }
+      if mode == .revoked {
+        status = 400
+        body = #"{"error":"bad_refresh_token"}"#
+      } else {
+        if mode == .logout { keys.remove("30") }
+        next += 1
+        body = #"{"access_token":"gho_\#(next)","expires_in":28800,"refresh_token":"ghr_\#(next)","refresh_token_expires_in":15897600,"scope":"repo,read:org","token_type":"bearer"}"#
+      }
+    } else {
+      requests += 1
+      precondition(url.host == "api.github.com" && url.path == "/user")
+      let header = request.value(forHTTPHeaderField: "Authorization")!
+      precondition(header == "Bearer gho_\(next)")
+      if mode == .rejectAll || next == 1 { status = 401 }
+      if mode == .forbidden { status = 403 }
+      body = #"{"login":"guest","id":30}"#
+    }
+    return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+extension RepositorySyncTests {
+  static func checkRotation(_ root: URL) async throws {
+    let keys = TestSecrets(), device = DeviceServer(), folder = root.appendingPathComponent("oauth-rotation")
+    let login = MemberService(browserSecrets: keys) { try await device.fetch($0) }
+    let store = Store(root: folder, memberService: login)
+    let oauth = GitHubOAuth(clientID: "Ov23li1234567890abcd", access: .collaboration, fetch: login.fetch,
+      wait: { await device.record($0) })
+    await device.prepare([#"{"access_token":"\#(DeviceServer.repositoryCredential)","expires_in":60,"refresh_token":"ghr_0","refresh_token_expires_in":15897600,"token_type":"bearer","scope":"repo,read:org"}"#])
+    try await store.authorizeGitHub(oauth) { _ in }
+    let repo = try GitHubRepository("Example/Invited")
+    store.profile.allowBrowser(for: repo)
+    try store.profile.save(to: folder)
+    for file in [store.file, folder.appendingPathComponent("collaboration.json")] {
+      let text = try String(contentsOf: file, encoding: .utf8)
+      precondition(!text.contains("gho_") && !text.contains("ghr_"))
+    }
+
+    // Restart with only the keychain and saved profile. All callers share one rotation.
+    let server = RotationServer()
+    let member = MemberService(browserSecrets: keys) { try await server.fetch($0, keys: keys) }
+    let resumed = Store(root: folder, memberService: member)
+    let token = try await member.browserCredential(for: 30, interactive: false)
+    try await withThrowingTaskGroup(of: String.self) { group in
+      for _ in 0..<8 { group.addTask { try await member.sessions.resolve(token, service: member) } }
+      for try await result in group { precondition(result == "gho_1") }
+    }
+    await server.check(1, 0)
+    let viewer = try await member.viewer(token: token)
+    precondition(viewer.id == 30)
+    await server.check(2, 2)
+    let newer = try await member.sessions.resolve(token, service: member, rejected: "gho_1")
+    precondition(newer == "gho_2")
+
+    let git = try resumed.syncService.open(folder, repo.https)
+    let used = try await gitWork {
+      var attempts = [String]()
+      try git.withAuthorization(for: ["fetch", repo.https]) { attempt in
+        attempts.append(attempt.browserToken!)
+        if attempts.count == 1 { throw GitFailure.authorization }
+      }
+      return attempts
+    }
+    precondition(used == ["gho_2", "gho_3"])
+    await server.check(3, 2)
+    await server.set(.forbidden)
+    do { _ = try await member.viewer(token: token); fatalError("403 accepted") } catch is Issue {}
+    await server.check(3, 3)
+    await server.set(.rejectAll)
+    do { _ = try await member.viewer(token: token); fatalError("second 401 accepted") }
+    catch is MemberService.InvalidCredential {}
+    await server.check(4, 5)
+
+    let saved = keys.read("30")!
+    await server.set(.offline)
+    do { _ = try await member.sessions.resolve(token, service: member, rejected: "gho_4"); fatalError() }
+    catch let error as URLError { precondition(error.code == .notConnectedToInternet) }
+    precondition(keys.read("30") == saved)
+    await server.set(.logout)
+    do { _ = try await member.sessions.resolve(token, service: member, rejected: "gho_4"); fatalError() }
+    catch is MemberService.InvalidCredential {}
+    precondition(keys.read("30") == nil)
+    await server.check(6, 5)
+
+    let revoked = RotationServer()
+    await revoked.set(.revoked)
+    let invalid = MemberService(browserSecrets: keys) { try await revoked.fetch($0, keys: keys) }
+    let old = GitHubOAuth.Session(id: UUID(), clientID: oauth.clientID, access: .collaboration,
+      token: "gho_expired", expires: .distantPast, refreshToken: "ghr_0", refreshExpires: .distantFuture)
+    keys.write(try old.encoded(), for: "30")
+    let inbox = Store(root: folder, memberService: invalid).inbox
+    for _ in 0..<2 { await inbox.refresh(allowingKeychainInteraction: false) }
+    precondition(inbox.needsBrowserReauthorization)
+    await revoked.check(1, 0)
   }
 }

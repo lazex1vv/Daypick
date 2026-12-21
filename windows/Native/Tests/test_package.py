@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,15 @@ class NativeVersionTests(unittest.TestCase):
             with package.package_version(requested, build) as version:
                 self.assertEqual(version, result)
                 self.assertEqual(package.settings(self.project.read_bytes())[:2], (result, number))
+
+    def test_make_arguments_do_not_override_msbuild_properties(self):
+        with patch.dict(os.environ, VERSION='v3.1.0-beta', BUILD='7', DOTNET_ROOT='sdk'):
+            with package.package_version(os.environ['VERSION'], os.environ['BUILD']) as version:
+                self.assertEqual(version, '3.1.0-beta-7')
+                env = package.build_environment()
+                self.assertNotIn('VERSION', env)
+                self.assertNotIn('BUILD', env)
+                self.assertEqual(env['DOTNET_ROOT'], 'sdk')
 
     def test_invalid_beta_does_not_write(self):
         for version, build in [('1.2.3-beta-3', '4'), ('1.2.3-beta-00', None),

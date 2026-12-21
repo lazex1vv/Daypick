@@ -63,6 +63,8 @@ struct AppToast: Identifiable {
   let id = UUID()
   let text: String
   let kind: Kind
+  var renewalAccountID: Int64?
+  var interactive: Bool { kind == .undo || renewalAccountID != nil }
 }
 enum RepositoryAssociation: Equatable {
   case connections, currentStory(String)
@@ -268,17 +270,16 @@ struct AccountSignOut: Equatable {
     }
     let account = profile.browserAccount, paths = profile.browserRepositories ?? []
     let blocked = Set(connections.filter { needsLoginConsent($0) }.compactMap(\.address))
-    let open = baseSyncService.open, secrets = memberService.browserSecrets
+    let open = baseSyncService.open, member = memberService
     service.open = { root, address in
       if blocked.contains(address) { throw Issue(L("请在「选择故事」中授权此仓库。")) }
       var git = try open(root, address)
       if let account, let repo = try? GitHubRepository(address), address == repo.https,
         paths.contains(repo.path.lowercased()), git.remote == address {
-        guard let token = try secrets.read(String(account.id), allowingInteraction: allowingKeychainInteraction),
-          token.hasPrefix("gho_") else {
-          throw Issue(L("GitHub 令牌无效或已过期，请重新验证。"))
-        }
-        git.browserToken = token
+        do {
+          let login = try member.credential(for: account.id, interactive: allowingKeychainInteraction)
+          member.authorize(&git, with: login)
+        } catch is MemberService.InvalidCredential { throw GitFailure.authorization }
       }
       return git
     }
@@ -509,14 +510,28 @@ struct AccountSignOut: Equatable {
     if connections.isEmpty { monitor?.cancel() }
   }
 
-  func showToast(_ text: String, kind: AppToast.Kind) {
+  func showToast(_ text: String, kind: AppToast.Kind, renewalAccountID: Int64? = nil) {
     toastTimer?.cancel()
-    operationToast = AppToast(text: text, kind: kind)
+    operationToast = AppToast(text: text, kind: kind, renewalAccountID: renewalAccountID)
     guard kind != .progress else { return }
     toastTimer = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(kind == .warning ? 6 : 2)) } catch { return }
       self?.operationToast = nil
     }
+  }
+
+  func showSyncFailure(_ error: Error, prefix: String = "") {
+    let renew = error as? GitFailure == .authorization || error is MemberService.InvalidCredential
+    showToast(prefix + error.localizedDescription, kind: .warning,
+      renewalAccountID: renew ? profile.browserAccount?.id : nil)
+  }
+
+  func beginToastRenewal(_ id: UUID) -> Bool {
+    guard !busy, let message = operationToast, message.id == id,
+      let account = message.renewalAccountID, account == profile.browserAccount?.id else { return false }
+    toastTimer?.cancel()
+    operationToast = nil
+    return true
   }
 
   // The source stays visible until the requested data is ready. A dismissed or
@@ -551,7 +566,7 @@ struct AccountSignOut: Equatable {
       } catch {
         finish()
         if current(), !(error is CancellationError) {
-          showToast(error.localizedDescription, kind: .warning)
+          showSyncFailure(error)
         }
       }
     }
@@ -615,9 +630,9 @@ struct AccountSignOut: Equatable {
     }
     try Task.checkCancellation()
     let root = root, service = syncService
-    let catalog = try await Task.detached {
+    let catalog = try await gitWork {
       try service.catalog(root: root, address: address, password: password)
-    }.value
+    }
     try Task.checkCancellation()
     guard !catalog.head.isEmpty || (info.head == nil && info.needsPull != true) else {
       throw Issue(L("仓库中的同步分支已移除，请检查仓库。"))
@@ -726,8 +741,8 @@ struct AccountSignOut: Equatable {
         only: target.id, allowingKeychainInteraction: !automatic)
       showToast((changed ? L("已更新") : L("已是最新")) + " · " + name, kind: .success)
     } catch {
-      showToast(L("更新失败 · %1$@", name) + "\n" + error.localizedDescription, kind: .warning)
-      guard !automatic else { return }
+      showSyncFailure(error, prefix: L("更新失败 · %1$@", name) + "\n")
+      guard !automatic, !(error is GitFailure), !(error is MemberService.InvalidCredential) else { return }
       if error is SyncService.NeedsPassword || error is LegacyConversion {
         panel = .sync(.retry(target, conversion: error is LegacyConversion))
       } else { self.error = error.localizedDescription }
@@ -966,7 +981,7 @@ struct AccountSignOut: Equatable {
     for info in connections where !info.paused {
       guard !busy, !Task.isCancelled, generation == inbox.generation, let address = info.address else { return }
       do {
-        let (head, changes, names) = try await Task.detached(priority: .utility) { () -> (String?, [String]?, [String: String]?) in
+        let (head, changes, names) = try await gitWork(qos: .utility) { () -> (String?, [String]?, [String: String]?) in
           let git = try service.open(root, address)
           guard let head = try git.remoteHead() else { return (nil, nil, nil) }
           if head == info.head { return (head, info.storyBases == nil ? nil : info.incomingStoryIDs, nil) }
@@ -975,7 +990,7 @@ struct AccountSignOut: Equatable {
           if head == info.incomingHead, let changes = info.incomingStoryIDs { return (head, changes, nil) }
           let delta = try service.directoryChanges(git: git, info: info, head: head)
           return (head, delta.stories, delta.names)
-        }.value
+        }
         guard !Task.isCancelled, !busy, let current = connection(address),
           current.head == info.head, current.incomingHead == info.incomingHead,
           current.ignoredHead == info.ignoredHead, current.storyIDs == info.storyIDs,
@@ -1029,12 +1044,12 @@ struct AccountSignOut: Equatable {
     let base: String
     if hasChanges(in: info) {
       let service = syncService, root = root
-      base = try await Task.detached {
+      base = try await gitWork {
         let password = try service.password(address)
         let base = try service.commonBase(root: root, info: info, password: password)
         try Self.backup(local, root: root, password: password)
         return base
-      }.value
+      }
     } else {
       base = local
     }
@@ -1113,9 +1128,9 @@ struct AccountSignOut: Equatable {
     let info = target ?? sync
     guard info.needsScope, let address = info.address, info.head != nil else { return }
     let root = root, service = syncService(allowingKeychainInteraction: allowingKeychainInteraction)
-    let base = try await Task.detached {
+    let base = try await gitWork {
       try service.commonBase(root: root, info: info, password: password)
-    }.value
+    }
     try Task.checkCancellation()
     let verified = try query("preview", ["content": base])
     let lines = try JSONDecoder().decode([Space].self, from: Data(verified.utf8))
@@ -1182,7 +1197,7 @@ struct AccountSignOut: Equatable {
     let publishedHere = current?.publishedHere
     let leftIDs = current?.leftStoryIDs
     let remoteVisibleHash = try remote.flatMap { try visibleHash($0.content, excluding: leftIDs) }
-    let next = try await Task.detached { [setup] () -> SyncInfo in
+    let next = try await gitWork { [setup] () -> SyncInfo in
       let pass = try service.password(address, typed: password)
       guard pass.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >= 12 else {
         throw Issue(L("请输入至少 12 个字符的加密口令。"))
@@ -1203,7 +1218,7 @@ struct AccountSignOut: Equatable {
       }
       if !password.isEmpty { try service.secrets.write(pass, for: address) }
       return next
-    }.value
+    }
     guard connection(address)?.address == current?.address, connection(address)?.head == current?.head,
       connection(address)?.leftStoryIDs == leftIDs, try query("repos") == old else { throw Issue(L("本机数据已变更，请重新预览。")) }
     if let replacement {
@@ -1263,12 +1278,12 @@ struct AccountSignOut: Equatable {
         throw Issue(L("请输入至少 12 个字符的加密口令。"))
       }
       let root = root, service = syncService
-      try await Task.detached {
+      try await gitWork {
         let latest = try service.catalog(root: root, address: address, password: password)
         guard latest.head == catalog.head else { throw Issue(L("仓库已变化，请再次更新。")) }
         try Task.checkCancellation()
         try service.secrets.write(password, for: address)
-      }.value
+      }
       guard !connections.contains(where: { $0.repository?.path.lowercased() == path })
       else { throw Issue(L("此仓库已连接。")) }
       let saved = SyncInfo(address: address, head: catalog.head.isEmpty ? nil : catalog.head,
@@ -1294,12 +1309,12 @@ struct AccountSignOut: Equatable {
       !info.remoteStoryIDs.contains(story), info.localIDs?[story] == nil, info.remoteID(story) == story else { return nil }
     let rows = try OrderedJSON(query("repos")).rows.filter { $0.storyID == story }
     let root = root, service = syncService
-    let matches = try await Task.detached {
+    let matches = try await gitWork {
       let git = try service.open(root, address)
       let pass = try service.password(address, typed: password)
       do { return try catalog.matchingContent(story, local: rows, git: git, password: pass) != nil }
       catch is Vault.AuthenticationFailure where password.isEmpty { throw SyncService.NeedsPassword() }
-    }.value
+    }
     guard matches, repositoryAssociationPanel(for: story) != nil,
       try OrderedJSON(query("repos")).rows.filter({ $0.storyID == story }) == rows else { return nil }
     return entry
@@ -1352,7 +1367,7 @@ struct AccountSignOut: Equatable {
     let signature = joining.isEmpty && !matchingExisting ? pendingSignature(for: address) : nil
     if signature == nil, let head = info.head, !info.hasUpdate, !hasChanges(in: info), binding.isEmpty, joining.isEmpty,
       password.isEmpty, expected == nil {
-      let latest = try await Task.detached { try service.open(root, address).remoteHead() }.value
+      let latest = try await gitWork { try service.open(root, address).remoteHead() }
       guard old == json || (story != nil && connection(address)?.head == head && !hasChanges(in: info))
       else { throw Issue(L("本机数据已变化，请重新更新。")) }
       if head == latest {
@@ -1390,11 +1405,11 @@ struct AccountSignOut: Equatable {
     let samplesOnly = connections.isEmpty && binding.isEmpty && pending.isEmpty
       && workspace.initialSampleHash == Vault.hash(previous)
     for attempt in 0..<3 {
-      let plan = try await Task.detached {
+      let plan = try await gitWork {
         try service.prepare(root: root, info: info, password: password, local: local, adding: adding,
           joining: joining, owner: owner, expected: expected, allowConversion: allowConversion,
           only: target, matchingExisting: matchingExisting, signature: signature)
-      }.value
+      }
       if matchingExisting && (plan.publishing || plan.content != originalStory) {
         throw Issue(L("本机故事与仓库故事的内容不同，无法安全关联。两边的内容均已保留。"))
       }
@@ -1434,19 +1449,20 @@ struct AccountSignOut: Equatable {
         }.value
       }
       try checkLocal()
-      let success = try await Task.detached {
+      let success = try await gitWork {
         let git = try service.open(root, address)
         // A keychain failure must not leave a published story with no local association.
         if !password.isEmpty { try service.secrets.write(password, for: address) }
         if plan.publishing {
           do { try git.publish(plan.head, base: plan.parent) }
+          catch GitFailure.authorization { throw GitFailure.authorization }
           catch {
             if try git.remoteHead() != plan.parent { return false }
             throw error
           }
         } else if try git.remoteHead() != plan.parent { return false }
         return true
-      }.value
+      }
       guard success else {
         if attempt < 2 { continue }
         throw Issue(L("仓库已变化，请再次更新。"))
@@ -1490,9 +1506,9 @@ struct AccountSignOut: Equatable {
     }
     let root = root, service = syncService
     cancelReview()
-    let update = try await Task.detached {
+    let update = try await gitWork {
       try service.update(root: root, address: address, after: info.head, password: password)
-    }.value
+    }
     if let current = connection(address) {
       guard current.head == info.head, current.storyIDs == info.storyIDs else {
         throw Issue(L("同步版本已变化，请重新预览。"))
@@ -1503,9 +1519,9 @@ struct AccountSignOut: Equatable {
     let content = try query("preview", ["content": remote.content])
     let version = RemoteVersion(head: remote.head, content: content)
     if connection(address) != nil, info.needsPull != true, hasChanges(in: info) {
-      let base = try await Task.detached {
+      let base = try await gitWork {
         try service.commonBase(root: root, info: info, password: password)
-      }.value
+      }
       guard let head = info.head, connection(address)?.head == head else {
         throw Issue(L("同步版本已变化，请重新预览。"))
       }
@@ -1558,9 +1574,9 @@ struct AccountSignOut: Equatable {
     let staged = story != nil ? try query("putConnection", ["sync": proposal.dictionary]) : json
     let content: String
     if info.leftStoryIDs?.isEmpty == false {
-      let base = try await Task.detached {
+      let base = try await gitWork {
         try service.commonBase(root: root, info: info, password: "")
-      }.value
+      }
       guard let current = connection(address), current.head == info.head, current.leftStoryIDs == info.leftStoryIDs
       else { throw Issue(L("仓库状态已变更。")) }
       content = try storage.run(staged, "withParent", ["base": base, "target": address])
@@ -1569,10 +1585,10 @@ struct AccountSignOut: Equatable {
     }
     let submittedHash = try visibleHash(content, excluding: info.leftStoryIDs)
     let canManage = info.isOwner(viewer(for: info))
-    let result = try await Task.detached {
+    let result = try await gitWork {
       try service.submit(root: root, address: address, content: content, base: info.head,
         canManageStories: canManage, adding: story)
-    }.value
+    }
     guard let current = connection(address), current.head == info.head, current.storyIDs == info.storyIDs
     else { throw Issue(L("仓库状态已变更。")) }
     switch result {

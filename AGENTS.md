@@ -10,6 +10,8 @@ Offer 完成主线 in the main line menu. Require users to finish every active b
 
 Use one style and the same single-line height for all toasts, including progress, success, warning and undo. Only wrapped or multiline text increases the height.
 
+Distinguish repository sync failures by cause. On macOS, silently refresh renewable GitHub credentials before expiry and retry an authentication failure once. When a login cannot be renewed automatically, offer 重新授权 at the right of the warning toast and renew the same account and scope. Keep network, access and local storage errors distinct from expired login.
+
 Localize Daypick’s own interface, formatted messages and accessibility labels. Keep language preferences on the Mac and out of the shared workspace. Preserve user-authored text, existing activity records and stable identifiers across languages. Include translations in both the app and Daypick Live.
 
 Build the Windows desktop app in `windows/Native` with C# and WPF. Match the macOS page structure, navigation, collapsible panels and four views. Keep Electron, browser views and Node.js out of the Windows app and its release package. Verify with `make test-windows` and `make check-windows` on macOS.
