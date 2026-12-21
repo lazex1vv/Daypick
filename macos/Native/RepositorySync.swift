@@ -6,9 +6,16 @@ protocol SyncSecrets: Sendable {
   func read(_ address: String, allowingInteraction: Bool) throws -> String?
   func write(_ password: String, for address: String) throws
   func remove(_ address: String) throws
+  func replace(_ previous: String, with value: String, for address: String) throws -> Bool
 }
 
 extension SyncSecrets {
+  func replace(_ previous: String, with value: String, for address: String) throws -> Bool {
+    guard try read(address, allowingInteraction: false) == previous else { return false }
+    try write(value, for: address)
+    return true
+  }
+
   func read(_ address: String, allowingInteraction: Bool) throws -> String? { try read(address) }
 }
 
@@ -19,7 +26,7 @@ struct KeychainItem: Hashable, Sendable {
 
 protocol KeychainItems: Sendable {
   func data(_ item: KeychainItem, interactive: Bool) throws -> Data?
-  func store(_ data: Data, at item: KeychainItem, replacing: Bool) throws
+  func store(_ data: Data, at item: KeychainItem, replacing: Bool, interactive: Bool) throws
   func delete(_ item: KeychainItem, interactive: Bool) throws
   func deleteLegacy(service: String) throws
 }
@@ -57,16 +64,16 @@ private struct LoginKeychain: KeychainItems {
     }
   }
 
-  func store(_ data: Data, at item: KeychainItem, replacing: Bool) throws {
+  func store(_ data: Data, at item: KeychainItem, replacing: Bool, interactive: Bool) throws {
     let request = query(item)
     let values = [kSecValueData as String: data]
-    let status: OSStatus
-    if replacing {
-      status = SecItemUpdate(request as CFDictionary, values as CFDictionary)
-    } else {
+    let status: OSStatus = try perform(interactive) {
+      if replacing {
+        return SecItemUpdate(request as CFDictionary, values as CFDictionary)
+      }
       var attributes = request.merging(values) { _, value in value }
       attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-      status = SecItemAdd(attributes as CFDictionary, nil)
+      return SecItemAdd(attributes as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw Issue(L("无法在本机钥匙串保存加密口令。")) }
   }
@@ -137,10 +144,10 @@ final class DaypickKeychain: @unchecked Sendable {
     } catch { throw Unavailable() }
   }
 
-  private func save(_ archive: Archive) throws {
+  private func save(_ archive: Archive, interactive: Bool = true) throws {
     let data = try JSONEncoder().encode(archive)
     do {
-      try items.store(data, at: item, replacing: cached != nil)
+      try items.store(data, at: item, replacing: cached != nil, interactive: interactive)
       cached = archive
     } catch {
       cached = nil
@@ -214,6 +221,17 @@ final class DaypickKeychain: @unchecked Sendable {
     }
   }
 
+  // A late rotation must not restore a removed login or replace a newer one.
+  func replace(_ previous: String, with value: String, for key: KeychainItem) throws -> Bool {
+    try Self.lock.withLock {
+      guard var archive = try load(interactive: false),
+        archive.entries[key.service]?[key.account] == previous else { return false }
+      archive.entries[key.service]?[key.account] = value
+      try save(archive, interactive: false)
+      return true
+    }
+  }
+
   func remove(_ key: KeychainItem) throws {
     try Self.lock.withLock {
       let archive = try load(interactive: true)
@@ -264,8 +282,20 @@ final class SyncKeychain: SyncSecrets, @unchecked Sendable {
   func write(_ password: String, for address: String) throws {
     try keychain.write(password, for: item(address))
   }
+  func replace(_ previous: String, with value: String, for address: String) throws -> Bool {
+    try keychain.replace(previous, with: value, for: item(address))
+  }
   func remove(_ address: String) throws {
     try keychain.remove(item(address))
+  }
+}
+
+// Git runs synchronous subprocesses and can wait for a shared OAuth refresh.
+// Keep those waits off the main actor and Swift's cooperative thread pool.
+func gitWork<T: Sendable>(qos: DispatchQoS.QoSClass = .userInitiated,
+  _ work: @escaping @Sendable () throws -> T) async throws -> T {
+  try await withCheckedThrowingContinuation { continuation in
+    DispatchQueue.global(qos: qos).async { continuation.resume(with: Result { try work() }) }
   }
 }
 

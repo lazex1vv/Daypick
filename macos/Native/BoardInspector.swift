@@ -6,6 +6,7 @@ struct BoardInspector: View {
   let line: Space
   let snapshot: TaskSnapshot?
   @Binding var shown: Bool
+  @Binding var inspectedID: String?
   let move: (Item, Int) -> Void
 
   private struct Key: Hashable {
@@ -22,7 +23,7 @@ struct BoardInspector: View {
         let key = Key(owner: owner, task: item.id)
         InspectorContent(
           task: item, line: line.displayLineTitle, branch: owner.branchId == "main" ? nil : line.name(owner.branchId),
-          owner: owner, shown: $shown,
+          owner: owner, shown: $shown, inspectedID: $inspectedID,
           status: Binding(get: { item.status }, set: { move(item, $0) }))
           .id(key)
       } else {
@@ -100,6 +101,7 @@ private struct InspectorContent: View {
   let branch: String?
   let owner: Selection
   @Binding var shown: Bool
+  @Binding var inspectedID: String?
   @Binding var status: Int
   @State private var deleting = false
   @State private var deadlineOpen = false
@@ -203,8 +205,28 @@ private struct InspectorContent: View {
     }
   }
 
-  private var header: some View {
-    HStack(spacing: 6) {
+  private var locationMenu: some View {
+    Menu {
+      ForEach(store.workspace?.lines ?? []) { destination in
+        Section {
+          ForEach(destination.branches) { lane in
+            let target = Selection(repoId: destination.id, branchId: lane.id)
+            let main = lane.id == "main"
+            Button {
+              guard target != owner else { return }
+              if store.change("transferTask", ["id": task.id, "owner": owner, "target": target],
+                undo: L("任务已移动")) {
+                inspectedID = task.id
+              }
+            } label: {
+              Label(main ? destination.displayLineTitle : lane.name,
+                systemImage: target == owner ? "checkmark" : (main ? "square.stack" : "arrow.triangle.branch"))
+            }
+            .disabled(target == owner)
+          }
+        }
+      }
+    } label: {
       HStack(spacing: 5) {
         Image(systemName: "square.stack")
         Text(line)
@@ -213,8 +235,20 @@ private struct InspectorContent: View {
           Image(systemName: "arrow.triangle.branch")
           Text(branch)
         }
-      }.font(DaypickStyle.detail).lineLimit(1).truncationMode(.middle)
-        .help([line, branch].compactMap { $0 }.joined(separator: " / "))
+        Image(systemName: "chevron.down").font(.caption2)
+      }.font(DaypickStyle.detail).lineLimit(1).truncationMode(.middle).frame(minHeight: 26)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+    .menuStyle(.button).menuIndicator(.hidden)
+    .help(L("移动任务到其他主线或支线"))
+    .accessibilityLabel(L("移动任务到其他主线或支线"))
+    .accessibilityValue([line, branch].compactMap { $0 }.joined(separator: " / "))
+  }
+
+  private var header: some View {
+    HStack(spacing: 6) {
+      locationMenu
       Spacer(minLength: 0)
       Button { deleting = true } label: {
         Image(systemName: "trash").frame(width: 26, height: 26)

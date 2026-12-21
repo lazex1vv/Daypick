@@ -92,7 +92,11 @@ struct WorkspaceStorage {
   }
 
   private func restore(_ update: WorkspaceWrite.Update, old: Value, patch: WorkspaceWrite,
-    moved: Value?, events: [String: Value]) throws -> Value {
+    moved: Value?, events: [String: Value], incoming: (branch: String, task: Value, clocks: Value)?) throws -> Value {
+    func transferred(_ branch: String, _ id: String) -> Value? {
+      guard let incoming, incoming.branch == branch, incoming.task.id == id else { return nil }
+      return incoming.task
+    }
     let line = try Value(encoding: update.line)
     let branches = old["branches"].rows.byID, history = old["history"].rows.byID
     let reused = Set(update.reuseTasks)
@@ -124,9 +128,19 @@ struct WorkspaceStorage {
       }
       branch["tasks"] = .array(value["tasks"].rows.map { item in
         let source = value.id == "main" ? patch.integratedFrom[item.id] : nil
-        return task(item, old: source.map { previous[$0]?[item.id] } ?? originals[item.id], change: patch.tagChange)
+        let original = transferred(value.id, item.id) ?? originals[item.id]
+        return task(item, old: source.map { previous[$0]?[item.id] } ?? original, change: patch.tagChange)
       })
       if let before = branches[value.id] { WorkspaceMerge.stamp(&branch, previous: before, now: patch.now) }
+      if let incoming, incoming.branch == value.id {
+        let id = incoming.task.id
+        var clocks = incoming.clocks.overlay(branch["taskEdits"][id])
+        if let current = branch["tasks"].rows.byID[id],
+          current["rank"] != incoming.task["rank"] || current["status"] != incoming.task["status"] {
+          clocks["position"] = .number(String(patch.now))
+        }
+        branch["taskEdits"][id] = clocks
+      }
       return branch
     })
     next["history"] = .array(line["history"].rows.map { item in
@@ -146,7 +160,8 @@ struct WorkspaceStorage {
       let appended = line["events"].rows.map { event in
         var entry = event
         if let branch = event["branch"].text, event["task"] != .missing {
-          entry["task"] = task(event["task"], old: previous[branch]?[event["task"].id], change: patch.tagChange)
+          let id = event["task"].id
+          entry["task"] = task(event["task"], old: transferred(branch, id) ?? previous[branch]?[id], change: patch.tagChange)
         }
         return entry
       }
@@ -165,9 +180,18 @@ struct WorkspaceStorage {
       moved = line["branches"].rows.byID[source.branchId]
       events = line["events"].rows.filter { $0["branch"].text == source.branchId }.byID
     }
+    // Read before applying either line, regardless of their order in the workspace.
+    var incoming: (branch: String, task: Value, clocks: Value)?
+    if let move = commands.transfer {
+      guard let source = repos[move.from.repoId]?["branches"].rows.byID[move.from.branchId],
+        let item = source["tasks"].rows.byID[move.id]
+      else { throw Value.invalid }
+      incoming = (move.to.branchId, item, source["taskEdits"][move.id])
+    }
     for update in patch.updates {
       let id = update.line.id
-      repos[id] = try restore(update, old: repos[id] ?? [:], patch: patch, moved: moved, events: events)
+      repos[id] = try restore(update, old: repos[id] ?? [:], patch: patch, moved: moved, events: events,
+        incoming: commands.transfer?.to.repoId == id ? incoming : nil)
     }
     workspace["repos"] = .array(try patch.order.map { id in
       guard let line = repos[id] else { throw Value.invalid }
@@ -412,9 +436,14 @@ struct WorkspaceStorage {
     }
     let lines = try WorkspaceValidation.validate(workspace["repos"])
     let selection = workspace["selection"]
-    let selected = lines.first { $0["id"] == selection["repoId"] }
-    let branch = selected?["branches"].rows.first { $0["id"] == selection["branchId"] }
-    workspace["selection"] = ["repoId": (selected ?? lines[0])["id"], "branchId": branch?["id"] ?? .string("main")]
+    var selected = lines.first { $0["id"] == selection["repoId"] } ?? lines[0]
+    if selected["lineArchivedAt"] != .missing,
+      let active = lines.first(where: { $0.storyID == selected.storyID && $0["lineArchivedAt"] == .missing }) {
+      selected = active
+    }
+    let branch = selected["id"] == selection["repoId"]
+      ? selected["branches"].rows.first { $0["id"] == selection["branchId"] } : nil
+    workspace["selection"] = ["repoId": selected["id"], "branchId": branch?["id"] ?? .string("main")]
     return workspace.json
   }
 }

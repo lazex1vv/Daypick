@@ -58,7 +58,9 @@ struct TaskDraft {
 
 struct Branch: Codable, Identifiable {
   var base: [Item]?
-  let id, name: String
+  let id: String
+  var name: String
+  var nameChangedAt: Int64?
   var tasks: [Item]
   // Keep the full legacy fork for merges. Only tasks created here belong in the detail pane.
   var ownTasks: [Item] {
@@ -81,6 +83,7 @@ struct TaskScope {
 
   init(_ line: Space, selected: Branch) {
     columnOrder = Dictionary(uniqueKeysWithValues: line.boardColumns.enumerated().map { ($1.id, $0) })
+    guard !line.isArchived else { return }
     let overview = selected.id == "main"
     var seen = Set<String>()
     for branch in overview ? line.branches : [selected] {
@@ -119,6 +122,9 @@ struct Space: Codable, Identifiable {
   var columnOrderChangedAt: Int64?
   var nameChangedAt: Int64?
   var lineNameChangedAt: Int64?
+  var lineArchivedAt: Int64?
+  var isArchived: Bool { lineArchivedAt != nil }
+  var canArchive: Bool { !isArchived && branches.count == 1 && tasks.allSatisfy { $0.status == 2 } }
   var boardColumns: [BoardColumn] {
     let lists = columns ?? BoardColumn.defaults
     guard let columnOrder else { return lists }
@@ -136,7 +142,7 @@ struct Space: Codable, Identifiable {
   var history: [Archive]
   var events: [LogEntry]
   var tasks: [Item] { branches[0].tasks }
-  var taskCount: Int { TaskScope(self, selected: branches[0]).tasks.count }
+  var taskCount: Int { isArchived ? tasks.count : TaskScope(self, selected: branches[0]).tasks.count }
   var branchGroups: [String?: [Branch]] {
     let ids = Set(tasks.map(\.id))
     return Dictionary(grouping: branches.dropFirst()) { branch in
@@ -274,10 +280,13 @@ struct Workspace: Decodable {
       return Story(id: r.storyID, name: r.name, lines: groups[r.storyID] ?? [r])
     }
   }
-  var lines: [Space] {
+  var storyLines: [Space] {
     let id = space.storyID
     return repos.filter { $0.storyID == id }
   }
+  var lines: [Space] { storyLines.filter { !$0.isArchived } }
+  var archivedLines: [Space] { storyLines.filter(\.isArchived) }
+  var activeSelection: Selection? { space.isArchived ? nil : selection }
   var space: Space { repos.first { $0.id == selection.repoId } ?? repos[0] }
   var taskScope: TaskScope { TaskScope(space, selected: branch) }
   var branch: Branch { space.branches.first { $0.id == selection.branchId } ?? space.branches[0] }

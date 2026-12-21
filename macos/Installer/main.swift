@@ -6,7 +6,7 @@ func launch(_ app: URL) throws {
 
 let args = CommandLine.arguments
 guard args.count == 5, let parent = Int32(args[1]), parent > 1, let id = UUID(uuidString: args[2]),
-  let from = AppVersion(args[3]), let to = AppVersion(args[4]), to > from else { exit(1) }
+  let from = AppVersion(args[3]), let to = AppVersion(args[4]), from.canUpdate(to: to) else { exit(1) }
 let host = URL(fileURLWithPath: args[0]).deletingLastPathComponent().deletingLastPathComponent()
   .deletingLastPathComponent()
 let update = StagedUpdate(id: id, target: host, from: from, to: to)

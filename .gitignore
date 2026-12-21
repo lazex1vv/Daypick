@@ -1,5 +1,23 @@
 dist/
 .DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Machine-local development tools and indexes
+/.codegraph/
+/.codex/
+/.claude/
+/.cursor/
+.vscode/
+*.swp
+*.swo
+
+# Local shortcuts, packaging helpers and Git hooks
+/*.command
+/scripts/
+/Makefile.local
+/docs/commit-safety.md
 
 # Local workspaces, credentials and backup files
 .env
@@ -37,3 +55,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .build/
+node_modules/
+*.xcresult/
+*.dSYM/
+npm-debug.log*

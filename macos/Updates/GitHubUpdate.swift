@@ -27,9 +27,9 @@ struct GitHubUpdate {
       let result = try await latest(allowSSH: true)
       try Task.checkCancellation()
       guard let tag = result.tag, let version = AppVersion(tag) else {
-        return .current(L("仓库尚未发布正式版本标签。"))
+        return .current(L("仓库暂无适用于当前版本的标签。"))
       }
-      guard version > current else { return .current(L("你正在使用最新版本。")) }
+      guard current.canUpdate(to: version) else { return .current(L("你正在使用最新版本。")) }
       if result.viaSSH {
         return .needsAccess(L("发现新版本 %1$@。读取私有 Release 的安装包需要单独授权。", tag), tag: tag)
       }
@@ -56,12 +56,14 @@ struct GitHubUpdate {
   private struct Tag: Decodable { let name: String }
   typealias Fetch = (URLRequest) async throws -> (Data, Int)
   let token: String
+  let preferences: UpdatePreferences
   let fetch: Fetch
   let ssh: () throws -> [String]
 
-  init(token: String = "", fetch: @escaping Fetch = GitHubUpdate.request,
+  init(token: String = "", preferences: UpdatePreferences = UpdatePreferences(), fetch: @escaping Fetch = GitHubUpdate.request,
     ssh: @escaping () throws -> [String] = GitHubUpdate.privateTags) {
     self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.preferences = preferences
     self.fetch = fetch
     self.ssh = ssh
   }
@@ -99,35 +101,38 @@ struct GitHubUpdate {
     case 200: return data
     case 401: throw UpdateIssue.access
     case 404 where path.hasPrefix("tags?"): throw UpdateIssue.access
-    case 404: throw UpdateIssue.message(L("该 Tag 暂无可下载的正式 Release，或当前账号无权读取附件。"))
+    case 404: throw UpdateIssue.message(L("该 Tag 暂无可下载的 Release，或当前账号无权读取附件。"))
     case 403, 429: throw UpdateIssue.message(L("GitHub 暂时限制了访问，请检查仓库读取权限或稍后重试。"))
     default: throw UpdateIssue.message(L("无法访问 GitHub（HTTP %1$@）。", status))
     }
   }
 
   // Tag listing order is independent of numeric version order.
-  func latest(allowSSH: Bool) async throws -> (tag: String?, viaSSH: Bool) {
+  func latest(allowSSH: Bool, includingBeta: Bool = true) async throws -> (tag: String?, viaSSH: Bool) {
+    func select(_ tags: [String]) -> String? {
+      AppVersion.latest(tags, includingBeta: includingBeta, skippingBetaThrough: preferences.skippedBeta)
+    }
     var names = [String]()
     do {
       for page in 1...100 {
         let data = try await get("tags?per_page=100&page=\(page)")
         let rows = try JSONDecoder().decode([Tag].self, from: data)
         names.append(contentsOf: rows.map(\.name))
-        if rows.count < 100 { return (AppVersion.latest(names), false) }
+        if rows.count < 100 { return (select(names), false) }
       }
       throw UpdateIssue.message(L("发布标签过多，无法可靠判断最新版本。"))
     } catch UpdateIssue.access where allowSSH && token.isEmpty {
-      do { return (try AppVersion.latest(ssh()), true) }
+      do { return (try select(ssh()), true) }
       catch { throw UpdateIssue.access }
     }
   }
 
   func release(_ tag: String) async throws -> Download {
-    guard AppVersion(tag) != nil else { throw UpdateIssue.message(L("版本标签无效。")) }
+    guard let version = AppVersion(tag) else { throw UpdateIssue.message(L("版本标签无效。")) }
     let info = try await get("releases/tags/" + tag)
     let record = try JSONDecoder().decode(Release.self, from: info)
-    guard record.tag_name == tag, !record.draft, !record.prerelease else {
-      throw UpdateIssue.message(L("该版本尚未正式发布。"))
+    guard record.tag_name == tag, !record.draft, record.prerelease == version.isBeta else {
+      throw UpdateIssue.message(L("该版本尚未发布，或发布类型与标签不符。"))
     }
     func asset(_ name: String) throws -> Asset {
       let matches = record.assets.filter { $0.name == name && $0.state == "uploaded" }

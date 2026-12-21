@@ -12,6 +12,10 @@ if [[ "$mode" == release && ! -f "$HOME/.config/daypick-release/ed25519.key" ]];
 fi
 
 # Compile a snapshot. Never take a ZIP or a signature from a previous build.
+source_plist="$PWD/macos/Info.plist"
+requested="${2:-${DAYPICK_VERSION:-}}"
+requested_build="${3:-${DAYPICK_BUILD:-}}"
+unset DAYPICK_VERSION DAYPICK_BUILD
 root="$PWD/dist/macos"
 mkdir -p "$root"
 work="$(mktemp -d "$root/.package.XXXXXXXX")"
@@ -20,12 +24,16 @@ cp -R macos "$work/"
 cd "$work"
 mkdir tmp
 export TMPDIR="$work/tmp"
+# Only write back the verified snapshot after successful collection.
+cp macos/Info.plist original.plist
+version="$(python3 macos/package_version.py macos/Info.plist "$requested" "$requested_build")"
 DAYPICK_UNIVERSAL=1 bash macos/build.sh
 
 out=dist/macos/installer
 app="$out/Daypick.app"
 resources="$work/Resources"
-version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+[[ "$(python3 macos/package_version.py "$app/Contents/Info.plist")" == "$version" ]]
+numeric="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
 minimum="$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")"
 name="Daypick-$version-universal"
 mkdir -p "$work/root" "$resources"
@@ -35,7 +43,7 @@ plutil -replace 0.BundleIsRelocatable -bool NO "$work/components.plist"
 plutil -replace 0.BundleOverwriteAction -string upgrade "$work/components.plist"
 pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
   --identifier app.daypick.desktop.pkg --install-location /Applications \
-  --version "$version" "$work/Daypick.pkg"
+  --version "$numeric" "$work/Daypick.pkg"
 
 mkdir -p "$resources"/{zh-Hans,zh-Hant,en}.lproj
 cat > "$resources/zh-Hans.lproj/Welcome.html" <<HTML
@@ -77,7 +85,7 @@ cat > "$work/Distribution.xml" <<XML
   <volume-check><allowed-os-versions><os-version min="$minimum"/></allowed-os-versions></volume-check>
   <choices-outline><line choice="daypick"/></choices-outline>
   <choice id="daypick" visible="false"><pkg-ref id="app.daypick.desktop.pkg"/></choice>
-  <pkg-ref id="app.daypick.desktop.pkg" version="$version" auth="none">#Daypick.pkg</pkg-ref>
+  <pkg-ref id="app.daypick.desktop.pkg" version="$numeric" auth="none">#Daypick.pkg</pkg-ref>
   <pkg-ref id="app.daypick.desktop.pkg"><must-close><app id="app.daypick.desktop"/></must-close></pkg-ref>
 </installer-gui-script>
 XML
@@ -87,6 +95,7 @@ productbuild --distribution "$work/Distribution.xml" --package-path "$work" --re
 pkgutil --expand-full "$work/$name.pkg" "$work/expanded"
 payload="$work/expanded/Daypick.pkg/Payload/Daypick.app"
 bash macos/verify-native.sh "$payload"
+cmp "$app/Contents/Info.plist" "$payload/Contents/Info.plist"
 for executable in MacOS/Daypick Helpers/DaypickInstaller; do
   for arch in arm64 x86_64; do
     xcrun lipo -verify_arch "$arch" "$payload/Contents/$executable"
@@ -99,3 +108,11 @@ for lang in zh-Hans zh-Hant en; do
 done
 unzip -tq "$out/Daypick-macOS.zip"
 /bin/zsh -f macos/collect-package.sh "$mode" "$root" "$out"
+if ! cmp -s original.plist macos/Info.plist; then
+  if [[ -L "$source_plist" ]] || ! cmp -s original.plist "$source_plist"; then
+    echo "打包期间 Info.plist 已更改，已保留打包结果和你的修改，未回写版本。" >&2
+    exit 1
+  fi
+  mv macos/Info.plist "$source_plist"
+  echo "已更新 macos/Info.plist，版本 $version，构建号 $(plutil -extract CFBundleVersion raw "$source_plist")"
+fi

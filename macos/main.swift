@@ -63,8 +63,11 @@ import SwiftUI
           lastAppTagCheck = Date().timeIntervalSince1970
           guard let result = try? await GitHubUpdate().latest(allowSSH: false),
             !Task.isCancelled, store.panel?.id != "appUpdate" else { return }
-          if let tag = result.tag, let version = AppVersion(tag), version > current {
+          if let tag = result.tag, let version = AppVersion(tag), current.canUpdate(to: version),
+            !version.isBeta || UpdatePreferences().skippedBeta.map({ version > $0 }) != false {
             store.availableAppTag = tag
+          } else {
+            store.availableAppTag = nil
           }
         }
         #endif
@@ -98,6 +101,14 @@ import SwiftUI
     .windowToolbarStyle(.unified(showsTitle: false))
     .defaultSize(width: 1180, height: 760)
     .commands {
+      #if !DAYPICK_LIVE
+      CommandGroup(replacing: .appInfo) {
+        Button(L("关于 Daypick")) {
+          let version = AppVersion.installed?.description ?? L("未知")
+          NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: version])
+        }
+      }
+      #endif
       CommandGroup(after: .appInfo) {
         LanguageMenu()
         #if !DAYPICK_LIVE
@@ -106,7 +117,8 @@ import SwiftUI
         #endif
       }
       CommandGroup(replacing: .newItem) {
-        Button(L("添加卡片")) { store.focusID = UUID() }.keyboardShortcut("n").disabled(!store.editable)
+        Button(L("添加卡片")) { store.focusID = UUID() }.keyboardShortcut("n")
+          .disabled(!store.editable || store.workspace?.activeSelection == nil)
         Button(L("GitHub 仓库同步…")) { store.openSync() }.keyboardShortcut(",").disabled(
           !store.editable)
         Button(L("在访达中显示数据文件夹")) { NSWorkspace.shared.open(store.root) }

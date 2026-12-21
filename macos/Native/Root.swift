@@ -45,6 +45,7 @@ struct Root: View {
               ClosePanel(repo: repo, branch: branch, deleting: deleting)
             case .merge: MergePanel()
             case .archive(let a): ArchivePanel(archive: a)
+            case .lineArchive(let line): LineArchivePanel(line: line)
             case .sync(let action): SyncPanel(action: action, prepared: store.preparedSync)
             case .backup: SyncPanel(local: true)
             case .repositoryAccess(let address): RepositoryAccessPanel(address: address, prepared: store.preparedAccess, rejected: store.rejectedCredentials.contains(address))
@@ -167,7 +168,7 @@ struct Root: View {
     let item = scope.inspectorItem(
       inspectedID, page: store.page, filter: store.filter, day: store.day, period: store.period,
       heatmap: heatmap)
-    let right = store.page.supportsInspector && showDetails
+    let right = !w.space.isArchived && store.page.supportsInspector && showDetails
     // Keep two full lists visible without changing the saved left sidebar preference.
     let compact = right && width < 2 * WorkspacePanel.space + 560
     let left = showSidebar && !compact
@@ -179,7 +180,8 @@ struct Root: View {
         .modifier(WorkspaceSurface())
       BoardInspector(
         item: item, owner: item.flatMap { scope.owners[$0.id] },
-        line: w.space, snapshot: store.page == .graph ? snapshot : nil, shown: $showDetails
+        line: w.space, snapshot: right && store.page == .graph ? snapshot : nil, shown: $showDetails,
+        inspectedID: $inspectedID
       ) { task, status in
         guard task.status != status else { return }
         if store.change("move", ["id": task.id, "status": status]) {
@@ -189,7 +191,7 @@ struct Root: View {
       }
         .modifier(WorkspacePanel(shown: right, edge: .leading))
     }
-    .onChange(of: w.selection) { snapshot = nil }
+    .onChange(of: w.activeSelection) { snapshot = nil }
     .onChange(of: store.page) {
       snapshot = nil
       heatDayOnly = false
@@ -202,32 +204,54 @@ struct Root: View {
     showDetails = true
   }
 
+  @ViewBuilder private func activeContent(
+    _ w: Workspace, scope: TaskScope, item: Item?, heatmap: HeatmapTasks?, selectedID: String?
+  ) -> some View {
+    switch store.page {
+    case .board:
+      Board(scope: scope, selection: Binding(get: { item?.id }, set: { inspectedID = $0 }),
+        showDetails: $showDetails, line: w.space.displayLineTitle, branch: w.branch.id == "main" ? nil : w.branch.name)
+        .id(w.space.id)
+    case .calendar:
+      Schedule(scope: scope, selectedID: selectedID, inspect: inspect)
+    case .graph:
+      BranchGraph(
+        space: w.space, selectedID: showDetails ? (snapshot?.task.id ?? item?.id) : nil,
+        snapshot: $snapshot, inspect: inspect)
+    case .heat:
+      if let heatmap {
+        Heatmap(scope: scope, data: heatmap, selectedID: selectedID, inspect: inspect,
+          dayOnly: $heatDayOnly)
+      }
+    }
+  }
+
   private func content(
     _ w: Workspace, scope: TaskScope, item: Item?, compact: Bool, heatmap: HeatmapTasks?
   ) -> some View {
     let left = showSidebar && !compact
     let selectedID = showDetails ? item?.id : nil
     return VStack(spacing: 16) {
-      switch store.page {
-      case .board:
-        Board(scope: scope, selection: Binding(get: { item?.id }, set: { inspectedID = $0 }),
-          showDetails: $showDetails, line: w.space.displayLineTitle, branch: w.branch.id == "main" ? nil : w.branch.name)
-          .id(w.space.id)
-      case .calendar:
-        Schedule(scope: scope, selectedID: selectedID, inspect: inspect)
-      case .graph:
-        BranchGraph(
-          space: w.space, selectedID: showDetails ? (snapshot?.task.id ?? item?.id) : nil,
-          snapshot: $snapshot, inspect: inspect)
-      case .heat:
-        if let heatmap {
-          Heatmap(scope: scope, data: heatmap, selectedID: selectedID, inspect: inspect,
-            dayOnly: $heatDayOnly)
+      if w.space.isArchived {
+        ContentUnavailableView {
+          Label(L("所有主线均已归档"), systemImage: "archivebox")
+        } actions: {
+          Button(L("新建主线"), systemImage: "plus") { store.panel = .create(.line(w.space.storyID)) }
+            .buttonStyle(.borderedProminent)
+          if !left {
+            Menu(L("已归档主线")) {
+              ForEach(w.archivedLines) { line in
+                Button(line.displayLineTitle) { store.panel = .lineArchive(line) }
+              }
+            }.fixedSize()
+          }
         }
+      } else {
+        activeContent(w, scope: scope, item: item, heatmap: heatmap, selectedID: selectedID)
       }
     }
     .onKeyPress("n") {
-      guard store.panel == nil, !(NSApp.keyWindow?.firstResponder is NSTextView) else {
+      guard !w.space.isArchived, store.panel == nil, !(NSApp.keyWindow?.firstResponder is NSTextView) else {
         return .ignored
       }
       store.focusID = UUID()
@@ -252,9 +276,11 @@ struct Root: View {
           StoryMenu(workspace: w)
         }
       }
-      FlatToolbarItem(placement: .principal) {
-        Switcher(title: L("视图"), options: Page.allCases, selection: $store.page, symbol: \.symbol) {
-          L($0.rawValue)
+      if !w.space.isArchived {
+        FlatToolbarItem(placement: .principal) {
+          Switcher(title: L("视图"), options: Page.allCases, selection: $store.page, symbol: \.symbol) {
+            L($0.rawValue)
+          }
         }
       }
       if store.currentStoryTarget != nil || store.updatingStory != nil {
@@ -282,7 +308,7 @@ struct Root: View {
           .allowsHitTesting(!store.busy)
         }
       }
-      if store.page.supportsInspector {
+      if !w.space.isArchived && store.page.supportsInspector {
         FlatToolbarItem(placement: .primaryAction) {
           Button { showDetails.toggle() } label: {
             Image(systemName: "sidebar.right").font(.system(size: 15, weight: .medium))
@@ -372,29 +398,10 @@ struct Root: View {
         .help(repositoryLabel)
       }
     }
-    .overlay(alignment: .bottom) {
-      if let message = store.notice {
-        HStack(spacing: 15) {
-          Text(message)
-          Button(L("撤销")) { store.undo() }.buttonStyle(.link)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 10).nativeGlass().padding(.bottom, 20)
-      }
-    }
-
   }
   var problem: Binding<Bool> {
     Binding(
       get: { store.panel != nil && store.error != nil }, set: { if !$0 { store.error = nil } })
-  }
-}
-extension View {
-  @ViewBuilder func nativeGlass() -> some View {
-    if #available(macOS 26, *) {
-      self.glassEffect(.regular, in: .capsule)
-    } else {
-      self.background(.regularMaterial, in: Capsule())
-    }
   }
 }
 struct BranchActions: View {
@@ -441,31 +448,59 @@ private struct FlatToolbarItem<Content: View>: ToolbarContent {
 }
 
 struct ToastOverlay: View {
+  @EnvironmentObject private var store: Store
   let message: AppToast?
+  @State private var renewing = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private let rowHeight: CGFloat = 18
 
   var body: some View {
     ZStack(alignment: .topTrailing) {
       if let message {
         HStack(spacing: 8) {
-          switch message.kind {
-          case .progress: ProgressView().controlSize(.small)
-          case .success: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-          case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+          Group {
+            switch message.kind {
+            case .progress: ProgressView()
+            case .success, .undo: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
           }
-          Text(message.text).font(DaypickStyle.heading).lineLimit(3).truncationMode(.middle)
+          .frame(width: rowHeight, height: rowHeight)
+          Text(message.text).lineLimit(3).truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: rowHeight)
+          if message.kind == .undo {
+            Button(L("撤销")) { store.undo(from: message.id) }
+              .buttonStyle(.link).fixedSize().frame(height: rowHeight).padding(.leading, 6)
+          } else if message.renewalAccountID != nil {
+            Button(L("重新授权")) {
+              if store.beginToastRenewal(message.id) { renewing = true }
+            }
+            .buttonStyle(.link).fixedSize().frame(height: rowHeight).padding(.leading, 6)
+            .disabled(store.busy)
+          }
         }
-        .padding(.vertical, 10).padding(.horizontal, 14)
+        .font(DaypickStyle.heading).controlSize(.small)
+        .padding(.vertical, 9).padding(.horizontal, 14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: message.interactive ? .contain : .combine)
         .id(message.id)
         .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
       }
     }
-    .frame(maxWidth: 300, alignment: .trailing).padding(16)
-    .allowsHitTesting(false)
+    .frame(maxWidth: message?.renewalAccountID == nil ? 300 : 360, alignment: .trailing).padding(16)
+    .allowsHitTesting(message?.interactive == true)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: message?.id)
+    .sheet(isPresented: $renewing) {
+      GitHubLoginPanel(renew: true, cancel: { renewing = false }) {
+        renewing = false
+        store.monitorRepository()
+        store.showToast(L("已重新授权，请再次更新。"), kind: .success)
+      }
+      .font(DaypickStyle.body).padding(24).frame(width: 480)
+      .interactiveDismissDisabled()
+    }
   }
 }
 

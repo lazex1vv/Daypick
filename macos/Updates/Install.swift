@@ -30,7 +30,7 @@ struct StagedUpdate {
       info["CFBundleIdentifier"] as? String == "app.daypick.desktop",
       info["CFBundlePackageType"] as? String == "APPL",
       info["CFBundleExecutable"] as? String == "Daypick",
-      info["CFBundleShortVersionString"] as? String == version.description else {
+      AppVersion(info: info) == version else {
       throw UpdateIssue.message(L("应用标识或版本与 Tag 不符，已停止安装。"))
     }
     if let minimum = info["LSMinimumSystemVersion"] as? String {
@@ -53,7 +53,7 @@ struct StagedUpdate {
 
   static func prepare(zip: Data, signature: Data, publicKey: Data, target: URL,
     from: AppVersion, to: AppVersion) throws -> Self {
-    guard to > from else { throw UpdateIssue.message(L("只能安装比当前更新的版本。")) }
+    guard from.canUpdate(to: to) else { throw UpdateIssue.message(L("只能安装比当前更新的版本。")) }
     let key = try Curve25519.Signing.PublicKey(rawRepresentation: publicKey)
     guard key.isValidSignature(signature, for: zip) else {
       throw UpdateIssue.message(L("安装包的发布签名无效，已停止安装。"))
@@ -101,7 +101,7 @@ struct StagedUpdate {
   }
 
   func install(launch: (URL) throws -> Void) throws {
-    guard to > from else { throw UpdateIssue.message(L("版本已变化，请重新检查更新。")) }
+    guard from.canUpdate(to: to) else { throw UpdateIssue.message(L("版本已变化，请重新检查更新。")) }
     try Self.check(target, version: from)
     try Self.check(candidate, version: to)
     try swap()

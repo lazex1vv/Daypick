@@ -56,6 +56,21 @@ extension LocalCommands {
       return
     }
     var line = state.repos[try self.line(repo)]
+    if action == .renameBranch {
+      guard id != "main", let index = line.branches.firstIndex(where: { $0.id == id }) else {
+        throw Issue(L("支线已变更，请重新选择。"))
+      }
+      let name = try fields.required("name", as: String.self).clean
+      guard !name.isEmpty else { throw Issue(L("名称不能为空")) }
+      guard line.branches[index].name != name else { return }
+      guard !line.branches.dropFirst().contains(where: { $0.name == name }) else {
+        throw Issue(L("支线名称已存在"))
+      }
+      line.branches[index].name = name
+      line.branches[index].nameChangedAt = now
+      replace(line)
+      return
+    }
     line.pinSlots()
     if action == .branch {
       let name: String = try fields.required("name")

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>Daypick.ico</ApplicationIcon>
+    <Version>1.1.0-beta-1</Version>
+    <DaypickBuild>1</DaypickBuild>
+    <Description>Daypick for Windows</Description>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(DaypickSmoke)'=='true'">
+    <DefineConstants>$(DefineConstants);DAYPICK_SMOKE</DefineConstants>
+    <AssemblyName>DaypickSmoke</AssemblyName>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(DaypickSmoke)'=='true'">
+    <Compile Include="../Tests/WindowsSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <EmbeddedResource Include="../../../macos/Info.plist" LogicalName="Product.plist" />
+  </ItemGroup>
+</Project>

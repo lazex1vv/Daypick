@@ -1,8 +1,24 @@
 # Daypick for macOS
 
+Before each Git commit in this repository, ask the user which account to use and wait for their choice. Show the available commit names and emails from the effective Git identity and the repository's local identity profiles. Apply the selection to that commit only. Never reuse the previous choice automatically.
+
+Before every commit, including amendments, run the full repository security scan with the selected author and committer identities. Scan every file in the proposed Git tree, including unchanged files, for secrets, private keys, personal information, local configuration, workspace data and backups. Run `make check-staged` and keep the full scan enabled in the local pre-commit hook. Review the staged diff for security issues. If a check fails, is unavailable or cannot finish, stop the commit, resolve the issue and rerun all checks. Repeat the scan after any index or identity change. Never bypass the hook, weaken a rule or print matched secrets.
+
+Offer 编辑支线 in the active branch’s ellipsis menu. In the editable task inspector, let users click the main line and branch path to move a task to any main line or active branch in the same story. Keep historical snapshots read-only.
+
+Offer 完成主线 in the main line menu. Require users to finish every active branch and task manually before archiving a main line. Allow archiving the last one. Keep the story and its read-only archives accessible, with an empty state and 新建主线 instead of creating a replacement automatically. Show 主线已归档 · 不可恢复 in the existing top-right toast with a small gap before the 撤销 button.
+
+Use one style and the same single-line height for all toasts, including progress, success, warning and undo. Only wrapped or multiline text increases the height.
+
+Distinguish repository sync failures by cause. On macOS, silently refresh renewable GitHub credentials before expiry and retry an authentication failure once. When a login cannot be renewed automatically, offer 重新授权 at the right of the warning toast and renew the same account and scope. Keep network, access and local storage errors distinct from expired login.
+
 Localize Daypick’s own interface, formatted messages and accessibility labels. Keep language preferences on the Mac and out of the shared workspace. Preserve user-authored text, existing activity records and stable identifiers across languages. Include translations in both the app and Daypick Live.
 
-Maintain only the native macOS application. Build the interface in `macos/Native` with SwiftUI and AppKit. Use the isolated Daypick Live app or a separate test workspace for interaction checks.
+Build the Windows desktop app in `windows/Native` with C# and WPF. Match the macOS page structure, navigation, collapsible panels and four views. Keep Electron, browser views and Node.js out of the Windows app and its release package. Verify with `make test-windows` and `make check-windows` on macOS.
+
+Keep the Windows client under `windows/` functionally aligned with macOS, including multilingual support. Offer the same language options on both platforms and keep each device’s preference out of shared data.
+
+For the native macOS application, build the interface in `macos/Native` with SwiftUI and AppKit. Use the isolated Daypick Live app or a separate test workspace for interaction checks.
 
 Before making substantial visual changes, use the Product Design plugin's `get-context` skill when the visual source is unclear or no longer matches the current goal. When the user gives durable app-specific design feedback, preferences, or decisions, record them in `AGENTS.md`.
 
@@ -14,7 +30,7 @@ After validating local app changes, install directly over `~/Applications/Daypic
 
 Use `make package` for a requested standalone universal macOS installer. Keep local features offline without external dependencies. Check for system Git on demand for repository sync, offer the macOS Command Line Tools installer when missing, and never trigger installation from background checks.
 
-Keep application updates separate from workspace sync. Compare stable GitHub tags from ltfishchan/Daypick numerically. Verify the signed release archive before extraction. In the in-app GitHub updater, ask before replacing the app and restarting. Run `make test-updates` with isolated bundles when changing the updater. Never commit the release signing key.
+Keep application updates separate from workspace sync. Compare GitHub tags from ltfishchan/Daypick numerically. Both stable and Beta clients on macOS and Windows accept newer Beta releases and stable versions. Let users skip a Beta on this device, suppressing it and older Betas without hiding later Betas or stable releases. Never downgrade a stable version to a Beta of the same base version. Match the GitHub prerelease flag to the tag. Display Beta versions as 1.1.0-beta-7, with the numeric short version in CFBundleShortVersionString, the user-specified build number in CFBundleVersion and DaypickUpdateChannel set to beta. Derive the Beta number from the build number. Preserve the existing build number when omitted and never increment it automatically. Verify the signed release archive before extraction. In the in-app GitHub updater, ask before replacing the app and restarting. Run `make test-updates` with isolated bundles when changing the updater. Never commit the release signing key.
 
 Daypick is a desktop-first planner. Keep the white and orange light appearance, black and gold dark appearance, calendar and Git-inspired workspaces with a main line, independent branches and task history graph. Open the board by default. New tasks default to 待处理. On the native board, create a card directly at the top of the column where the user opened the composer. Drag cards to change status or order. Support continuous inline keyboard entry with a required deadline and optional priority. If quick add lacks a deadline, keep the draft and ask for one. Allow existing tasks without deadlines. Omit start time, status selection and the 待安排 / 已安排 split.
 

@@ -20,23 +20,65 @@ struct Sidebar: View {
       }.padding(.leading, 13).padding(.trailing, 4).padding(.top, 3)
       FadingScrollView {
         VStack(spacing: 2) {
-          ForEach(lines) { line in
-            LineTree(
-              line: line, lines: lines, highlight: highlight,
-              selected: workspace.selection.repoId == line.id ? workspace.selection.branchId : nil)
+          if !lines.isEmpty {
+            VStack(spacing: 2) {
+              ForEach(lines) { line in
+                LineTree(
+                  line: line, lines: lines, highlight: highlight,
+                  selected: workspace.selection.repoId == line.id ? workspace.selection.branchId : nil)
+              }
+            }
+            .background {
+              RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(.tint.opacity(0.15))
+                .matchedGeometryEffect(id: "selection", in: highlight, isSource: false)
+                .allowsHitTesting(false)
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: workspace.selection)
+          }
+          if !workspace.archivedLines.isEmpty {
+            ArchivedLines(lines: workspace.archivedLines, empty: lines.isEmpty)
           }
         }
-        .background {
-          RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .fill(.tint.opacity(0.15))
-            .matchedGeometryEffect(id: "selection", in: highlight, isSource: false)
-            .allowsHitTesting(false)
-        }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: workspace.selection)
         .padding(.bottom, 6)
       }.scrollIndicators(.hidden).id(workspace.space.storyID)
     }
     .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+  }
+}
+
+private struct ArchivedLines: View {
+  @EnvironmentObject private var store: Store
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let lines: [Space]
+  let empty: Bool
+  @State private var expanded = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Button {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
+          Label(L("已归档主线"), systemImage: "archivebox")
+          Spacer()
+          Text(String(lines.count)).font(.caption).monospacedDigit()
+        }.padding(.horizontal, 10).frame(height: DaypickStyle.menuRow)
+      }
+      disclosure(expanded) {
+        ForEach(lines) { line in
+          Button {
+            if store.flushInspector() { store.panel = .lineArchive(line) }
+          } label: {
+            Label(line.displayLineTitle, systemImage: "checkmark.circle")
+              .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.leading, 30).frame(height: DaypickStyle.menuRow)
+          }.help(line.displayLineTitle)
+        }
+      }
+    }.buttonStyle(MenuRow()).foregroundStyle(.secondary)
+      .onChange(of: empty, initial: true) { if empty { expanded = true } }
   }
 }
 
@@ -173,24 +215,29 @@ private struct LineTree: View {
       dismiss()
       store.panel = .create(.editLine(line))
     }
-  }
-
-  private func disclosure<Rows: View>(_ expanded: Bool, @ViewBuilder rows: () -> Rows) -> some View
-  {
-    RevealLayout(progress: expanded ? 1 : 0) {
-      VStack(spacing: 1, content: rows).padding(.top, 1)
+    Button(L("完成主线…"), systemImage: "checkmark.circle") {
+      dismiss()
+      if store.flushInspector(), let current = store.workspace?.lines.first(where: { $0.id == line.id }) {
+        store.panel = .lineArchive(current)
+      }
     }
-    .clipped()
-    .contentShape(Rectangle())
-    .opacity(expanded ? 1 : 0)
-    .allowsHitTesting(expanded)
-    .accessibilityHidden(!expanded)
-    .disabled(!expanded)
   }
 
   private func count(_ value: Int) -> some View {
     Text(String(value)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
   }
+}
+
+private func disclosure<Rows: View>(_ expanded: Bool, @ViewBuilder rows: () -> Rows) -> some View {
+  RevealLayout(progress: expanded ? 1 : 0) {
+    VStack(spacing: 1, content: rows).padding(.top, 1)
+  }
+  .clipped()
+  .contentShape(Rectangle())
+  .opacity(expanded ? 1 : 0)
+  .allowsHitTesting(expanded)
+  .accessibilityHidden(!expanded)
+  .disabled(!expanded)
 }
 
 private struct SidebarRow<Content: View, Actions: View>: View {
@@ -243,6 +290,10 @@ private struct BranchMenu: View {
   let dismiss: () -> Void
 
   var body: some View {
+    Button(L("编辑支线…"), systemImage: "pencil") {
+      dismiss()
+      store.panel = .create(.editBranch(repo, branch))
+    }
     if !destinations.isEmpty {
       Menu {
         ForEach(destinations) { target in

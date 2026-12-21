@@ -13,11 +13,12 @@ struct CreatePanel: View {
     case .line: L("新建主线")
     case .editLine: L("编辑主线")
     case .branch: L("新建支线")
+    case .editBranch: L("编辑支线")
     }
   }
   private var editing: Bool {
     switch naming {
-    case .editStory, .editLine: true
+    case .editStory, .editLine, .editBranch: true
     default: false
     }
   }
@@ -40,8 +41,15 @@ struct CreatePanel: View {
     case .branch(let line):
       action = "branch"
       fields["repo"] = line.id
+    case .editBranch(let repo, let branch):
+      if name.clean == branch.name { store.panel = nil; return }
+      action = "renameBranch"
+      fields["repo"] = repo
+      fields["id"] = branch.id
     }
-    if store.change(action, fields) { store.panel = nil }
+    if store.change(action, fields, undo: action == "renameBranch" ? L("支线已重命名") : nil) {
+      store.panel = nil
+    }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -64,6 +72,7 @@ struct CreatePanel: View {
     }.onAppear {
       if case .editStory(let story) = naming { name = story.name }
       if case .editLine(let line) = naming { name = line.displayLineTitle }
+      if case .editBranch(_, let branch) = naming { name = branch.name }
       focused = true
     }
   }
@@ -198,6 +207,83 @@ struct ClosePanel: View {
     }
   }
 }
+struct LineArchivePanel: View {
+  @EnvironmentObject private var store: Store
+  let line: Space
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text(line.isArchived ? line.displayLineTitle : L("完成主线「%1$@」？", line.displayLineTitle))
+        .font(DaypickStyle.panelTitle)
+      if line.isArchived {
+        Label(L("已归档的主线只可查看。"), systemImage: "archivebox").foregroundStyle(.secondary)
+        archivedTasks
+      } else if line.canArchive {
+        Text(L("归档后，可在侧栏的「已归档主线」中查看任务和支线。"))
+      } else {
+        Text(L("请先手动完成所有支线和任务，再归档主线。"))
+        blockers
+      }
+      HStack {
+        Button(line.canArchive ? L("取消") : L("关闭")) { store.panel = nil }.keyboardShortcut(.cancelAction)
+        Spacer()
+        if line.canArchive {
+          Button(L("完成并归档")) {
+            if store.change("archiveLine", ["repo": line.id], undo: L("主线已归档 · 不可恢复")) {
+              store.panel = nil
+            }
+          }.keyboardShortcut(.defaultAction)
+        }
+      }
+    }
+    .environment(\.boardColumns, line.boardColumns)
+  }
+
+  private var blockers: some View {
+    let pending = line.tasks.filter { $0.status != 2 }
+    return FadingScrollView {
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(line.branches.dropFirst()) { branch in
+          Label(branch.name, systemImage: "arrow.triangle.branch")
+            .foregroundStyle(Color.branch(line.colorSlot(branch.id)))
+        }
+        ForEach(pending) { task in
+          HStack {
+            TaskStatusIcon(status: task.status)
+            Text(task.title)
+          }
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }.frame(height: min(220, CGFloat(line.branches.count - 1 + pending.count) * 30))
+  }
+
+  private var archivedTasks: some View {
+    let branches = line.history.filter { $0.state == "completed" }
+    return FadingScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        snapshot(L("主线"), tasks: line.tasks)
+        ForEach(branches) { archive in
+          snapshot(archive.name, tasks: archive.tasks ?? [])
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }.frame(maxHeight: 300)
+  }
+
+  private func snapshot(_ name: String, tasks: [Item]) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(name).font(DaypickStyle.heading)
+      if tasks.isEmpty { Text(L("暂无任务")).foregroundStyle(.secondary) }
+      ForEach(tasks) { task in
+        HStack(alignment: .top) {
+          TaskStatusIcon(status: task.status)
+          Text(task.taskLabel(line.boardColumns, assigneeLabels: store.assigneeLabels(task.assignees)))
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+  }
+}
+
 struct ArchivePanel: View {
   @EnvironmentObject var store: Store
   let archive: Archive

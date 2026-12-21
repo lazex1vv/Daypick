@@ -74,15 +74,18 @@ extension Workspace {
     if !archived.isEmpty {
       // A closed legacy fork can contain copies from another main line in the same story.
       var main = Set<String>()
-      for other in lines {
+      for other in storyLines {
         main.formUnion(other.tasks.map(\.id))
         for event in other.events where event.branch == "main" {
           if let id = event.task?.id { main.insert(id) }
         }
       }
       for i in archived.indices {
-        inherited[archived[i].id] = main
-        archived[i].tasks?.removeAll { main.contains($0.id) }
+        let branch = archived[i].id
+        let moved = Set(line.events.compactMap { $0.branch == branch && $0.kind == "移入" ? $0.task?.id : nil })
+        let copies = main.subtracting(moved)
+        inherited[branch] = copies
+        archived[i].tasks?.removeAll { copies.contains($0.id) }
       }
     }
     let selected = active[0].id
@@ -108,6 +111,7 @@ extension Space {
     var forks = [String: Int](), added = [String: Int]()
     var created = [String: Int64](), first = [String: String]()
     var snapshots = [String: [String: Item]]()
+    var transferred = [String: Set<String>]()
     for entry in events {
       if entry.kind == "fork" { forks[entry.branch] = forks.count }
       guard let task = entry.task else { continue }
@@ -115,7 +119,15 @@ extension Space {
       if created[task.id] == nil { created[task.id] = task.createdAt }
       if entry.branch == "main" { continue }
       if first[entry.branch] == nil { first[entry.branch] = task.id }
-      snapshots[entry.branch, default: [:]][task.id] = entry.kind == "删除" ? nil : task
+      if entry.kind == "移入" || entry.kind == "移出" { transferred[entry.branch, default: []].insert(task.id) }
+      snapshots[entry.branch, default: [:]][task.id] = entry.kind == "删除" || entry.kind == "移出" ? nil : task
+    }
+    // A concurrent edit on the previous line can arrive after the move event.
+    // Keep that snapshot in history, but draw only the merged task on its current line.
+    for branch in active {
+      guard let ids = transferred[branch.id] else { continue }
+      for id in ids { snapshots[branch.id]?[id] = nil }
+      for item in branch.ownTasks where ids.contains(item.id) { snapshots[branch.id, default: [:]][item.id] = item }
     }
     var tracks = active.map { b in
       Track(id: b.id, name: b.id == "main" ? displayLineTitle : b.name, tasks: b.tasks,

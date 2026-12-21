@@ -2,8 +2,9 @@ import Foundation
 
 /// Local actions operate on a value copy. Store publishes it only after the atomic write succeeds.
 enum LocalAction: String {
-  case select, theme, project, renameSpace, deleteSpace, newLine, renameLine
-  case branch, linkBranch, moveBranch, completed, deleted, merge
+  case select, theme, project, renameSpace, deleteSpace, newLine, renameLine, archiveLine
+  case branch, renameBranch, linkBranch, moveBranch, completed, deleted, merge
+  case transferTask
   case saveColumn, moveColumn, new, edit, remove, move, schedule, manageTag
 }
 
@@ -17,6 +18,7 @@ struct LocalCommands {
   private(set) var touched = Set<String>()
   // Source identities let storage retain fields unknown to this version.
   var movedBranch: Selection?
+  var transfer: (id: String, from: Selection, to: Selection)?
   var integratedFrom = [String: String]()
   var tagChange: TagChange?
 
@@ -40,6 +42,7 @@ struct LocalCommands {
   func line(_ id: String) throws -> Int {
     guard let i = state.repos.firstIndex(where: { $0.id == id }), state.repos[i].storyID == state.space.storyID
     else { throw Issue(L("请选择当前故事的主线")) }
+    guard !state.repos[i].isArchived else { throw Issue(L("已归档的主线只可查看。")) }
     return i
   }
 
@@ -50,6 +53,12 @@ struct LocalCommands {
   }
 
   mutating func select(_ repo: String, _ branch: String = "main") {
+    // An all-archived story keeps a line ID solely as its navigation anchor.
+    if let line = state.repos.first(where: { $0.id == repo }), line.isArchived,
+      let active = state.repos.first(where: { $0.storyID == line.storyID && !$0.isArchived }) {
+      state.selection = Selection(repoId: active.id, branchId: "main")
+      return
+    }
     state.selection = Selection(repoId: repo, branchId: branch)
   }
 
@@ -62,12 +71,24 @@ struct LocalCommands {
       else { throw Issue(L("所选主线或支线已不存在")) }
       select(repo, branch)
     case .theme: state.theme = try fields.required("name", as: String.self)
+    case .archiveLine:
+      let repo: String = try fields.required("repo")
+      var target = state.repos[try line(repo)]
+      guard target.canArchive else { throw Issue(L("请先手动完成所有支线和任务，再归档主线。")) }
+      target.lineArchivedAt = now
+      replace(target)
+      if state.selection.repoId == repo { select(repo) }
     case .project, .renameSpace, .deleteSpace, .newLine, .renameLine: try story(action, fields)
-    case .branch, .linkBranch, .moveBranch, .completed, .deleted, .merge: try branch(action, fields)
-    case .saveColumn, .moveColumn: try column(action, fields)
+    case .branch, .renameBranch, .linkBranch, .moveBranch, .completed, .deleted, .merge: try branch(action, fields)
+    case .transferTask: try transferTask(fields)
+    case .saveColumn, .moveColumn:
+      guard !state.space.isArchived else { throw Issue(L("已归档的主线只可查看。")) }
+      try column(action, fields)
     case .new: try createTask(fields)
     case .manageTag: try manageTag(fields.required("change"))
-    case .edit, .remove, .move, .schedule: try updateTask(action, fields)
+    case .edit, .remove, .move, .schedule:
+      guard !state.space.isArchived else { throw Issue(L("已归档的主线只可查看。")) }
+      try updateTask(action, fields)
     }
   }
 
@@ -139,6 +160,7 @@ struct LocalCommands {
       guard !lines.contains(where: { $0.lineTitle == name && $0.id != id }) else { throw Issue(L("主线名称已存在")) }
       if action == .renameLine {
         guard var line = lines.first(where: { $0.id == id }) else { throw Issue(L("请选择当前故事的主线")) }
+        guard !line.isArchived else { throw Issue(L("已归档的主线只可查看。")) }
         if line.lineTitle != name { line.lineNameChangedAt = now }
         line.lineName = name
         replace(line)

@@ -22,12 +22,8 @@ if [[ -n "${DAYPICK_GITHUB_CLIENT_ID:-}" ]]; then
   [[ "$DAYPICK_GITHUB_CLIENT_ID" =~ ^[A-Za-z0-9]{12,32}$ ]] || { echo "Invalid GitHub OAuth Client ID" >&2; exit 1; }
   plutil -replace DaypickGitHubClientID -string "$DAYPICK_GITHUB_CLIENT_ID" "$bundle/Info.plist"
 fi
-if [[ -n "${DAYPICK_VERSION:-}" ]]; then
-  [[ "$DAYPICK_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "无效的版本号"; exit 1; }
-  if [[ "$DAYPICK_VERSION" != "$(plutil -extract CFBundleShortVersionString raw "$bundle/Info.plist")" ]]; then
-    plutil -replace CFBundleShortVersionString -string "$DAYPICK_VERSION" "$bundle/Info.plist"
-    plutil -replace CFBundleVersion -string "$DAYPICK_VERSION" "$bundle/Info.plist"
-  fi
+if [[ -n "${DAYPICK_VERSION:-}${DAYPICK_BUILD:-}" ]]; then
+  python3 macos/package_version.py "$bundle/Info.plist" "${DAYPICK_VERSION:-}" "${DAYPICK_BUILD:-}" >/dev/null
 fi
 build_executable() {
   local output="$1" arch

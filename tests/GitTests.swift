@@ -2,6 +2,32 @@ import Foundation
 
 @main struct GitTests {
   static func main() throws {
+    let cases: [(String, GitFailure)] = [
+      ("fatal: unable to access 'https://github.com/Example/Repo': The requested URL returned error: 401", .authorization),
+      ("remote: Invalid username or token.\nfatal: Authentication failed", .authorization),
+      ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", .authorization),
+      ("remote: Repository not found.\nfatal: Authentication failed", .notFound),
+      ("error: RPC failed; HTTP 403 curl 22", .denied),
+      ("remote: Write access to repository not granted.", .denied),
+      ("fatal: unable to access '…': The requested URL returned error: 404", .notFound),
+      ("fatal: unable to access '…': Could not resolve host: github.com", .dns),
+      ("Failed to connect to github.com port 443: Operation timed out", .timeout),
+      ("Failed to connect to github.com port 443: Connection refused", .network),
+      ("SSL certificate problem: unable to get local issuer certificate", .tls),
+      ("Host key verification failed.", .hostKey), ("Permission denied (publickey).", .sshKey),
+      ("returned error: 429", .rateLimit), ("HTTP 503", .server),
+      ("No space left on device", .cache), ("upload-pack: not our ref", .revision),
+      ("unexpected failure", .read),
+    ]
+    for (diagnostic, expected) in cases {
+      let result = GitFailure.classify(diagnostic + " private-marker", operation: "fetch", browserAuth: true)
+      precondition(result == expected && !result.localizedDescription.contains("private-marker"), diagnostic)
+    }
+    precondition(GitFailure.classify("HTTP 401", operation: "ls-remote", browserAuth: false) == .httpsCredentials)
+    precondition(GitFailure.classify("HTTP 401", operation: "push", browserAuth: true) == .authorization)
+    precondition(GitFailure.classify("", operation: "push", browserAuth: true) == .write)
+    precondition(GitFailure.classify("", operation: "cat-file", browserAuth: false) == .cache)
+    print("Git failure classification and redaction passed")
     let developer = "/Library/Developer/CommandLineTools"
     let shimOnly = { (path: String) in path == "/usr/bin/git" }
     precondition(!GitTools.available(developerDirectory: developer, executable: shimOnly))

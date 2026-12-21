@@ -7,8 +7,108 @@ enum StorageTests {
     try merges(root)
     try validate()
     try tagMetadata()
+    try transfers()
+    try lineArchives()
     try rankAndDates()
     try backup(root)
+  }
+
+  private static func lineArchives() throws {
+    typealias Value = OrderedJSON
+    let storage = WorkspaceStorage()
+    var line = try Value(encoding: SampleWorkspace.blank("Archive"))
+    line["futureField"] = .string("retained")
+    let base = Value.array([line])
+    var archived = line
+    archived["lineArchivedAt"] = .number("700")
+    var renamed = line
+    renamed["name"] = .string("Renamed story")
+    renamed["nameChangedAt"] = .number("800")
+    for (left, right) in [(archived, renamed), (renamed, archived)] {
+      let result = try WorkspaceMerge().merge(base: base, local: .array([left]), remote: .array([right]))
+      let merged = try Value(result["content"].text!).rows[0]
+      precondition(merged["lineArchivedAt"].integer == 700 && merged["name"] == renamed["name"])
+      precondition(merged["futureField"] == line["futureField"])
+    }
+    var invalid = archived
+    invalid["lineArchivedAt"] = .number("0")
+    precondition((try? WorkspaceValidation.validate(.array([invalid]))) == nil)
+    var sample = try Value(encoding: SampleWorkspace.make()[0])
+    sample["lineArchivedAt"] = .number("700")
+    precondition((try? WorkspaceValidation.validate(.array([sample]))) == nil)
+    var work = line, lanes = line["branches"].rows
+    lanes[0]["tasks"] = sample["branches"].rows[0]["tasks"]
+    work["branches"] = .array(lanes)
+    for (left, right) in [(archived, work), (work, archived)] {
+      precondition((try? WorkspaceMerge().merge(base: base, local: .array([left]), remote: .array([right]))) == nil)
+    }
+    work["lineArchivedAt"] = .number("700")
+    precondition((try? WorkspaceValidation.validate(.array([work]))) == nil)
+    var active = try Value(encoding: SampleWorkspace.blank("Archive"))
+    active["spaceId"] = line["id"]
+    active["lineName"] = .string("Active")
+    let raw: Value = ["repos": .array([archived, active]),
+      "selection": ["repoId": line["id"], "branchId": .string("main")]]
+    let loaded = try Value(storage.run(raw.json, "load"))
+    precondition(loaded["selection"]["repoId"] == active["id"] && loaded["repos"] == raw["repos"])
+    print("Archived main line validation, merge, conflicting work and active selection recovery passed")
+  }
+
+  private static func transfers() throws {
+    typealias Value = OrderedJSON
+    let storage = WorkspaceStorage()
+    func apply(_ json: Value, _ action: LocalAction, _ fields: [String: Any], _ now: Int64) throws -> Value {
+      let state = try JSONDecoder().decode(Workspace.self, from: Data(json.json.utf8))
+      var command = LocalCommands(state, author: ChangeAuthor(github: nil, localName: "Alex"), now: now)
+      try command.run(action, fields)
+      return try Value(storage.commit(json.json, previous: state, commands: command))
+    }
+    var base = try Value(storage.run("", "load"))
+    var lines = base["repos"].rows, branches = lines[0]["branches"].rows
+    var tasks = branches[0]["tasks"].rows
+    tasks[0]["future"] = ["field": .string("retain")]
+    branches[0]["tasks"] = .array(tasks)
+    lines[0]["branches"] = .array(branches)
+    base["repos"] = .array(lines)
+    let main = Selection(repoId: lines[0].id, branchId: "main")
+    let lane = Selection(repoId: main.repoId, branchId: branches[1].id)
+    let id = tasks[0].id
+    let moved = try apply(base, .transferTask, ["id": id, "owner": main, "target": lane], 500)
+    let result = moved["repos"].rows[0]
+    precondition(result["branches"].rows[1]["tasks"].rows[0]["future"] == tasks[0]["future"])
+    precondition(result["events"].rows.last!["task"]["future"] == tasks[0]["future"])
+    precondition(result["events"].rows.last!["author"]["localName"].text == "Alex")
+    precondition(result["branches"].rows[0]["taskEdits"][id]["removed"].integer == 500)
+    precondition(result["branches"].rows[1]["taskEdits"][id]["added"].integer == 500)
+    let updated = try apply(base, .schedule, ["id": id, "day": "2029-04-15", "due": 555], 600)
+    func merge(_ left: Value, _ right: Value) throws -> Value {
+      let merged = try WorkspaceMerge().merge(base: base["repos"], local: left["repos"], remote: right["repos"])
+      return try Value(merged["content"].text!)
+    }
+    for (left,right) in [(moved, updated), (updated, moved)] {
+      let merged = try merge(left, right)
+      let combined = merged.rows[0]["branches"].rows
+      precondition(combined[0]["tasks"].rows.byID[id] == nil)
+      precondition(combined[1]["taskEdits"][id]["added"].integer == 500)
+      let task = combined[1]["tasks"].rows.byID[id]!
+      precondition(task["due"].integer == 555 && task["day"].text == "2029-04-15")
+      precondition(task["future"] == tasks[0]["future"])
+      let state = try JSONDecoder().decode(Workspace.self, from: Data(base.overlay(["repos": merged]).json.utf8))
+      let row = state.detail(overview: true).timeline.rows.first { $0.id == lane.branchId }!
+      precondition(row.slots.values.joined().first { $0.id == id }?.due == 555)
+    }
+    let another = try apply(base, .branch, ["name": "Alternate"], 550)
+    let other = Selection(repoId: main.repoId, branchId: another["selection"]["branchId"].text!)
+    let selected = try apply(another, .select, ["repo": main.repoId], 570)
+    let competing = try apply(selected, .transferTask, ["id": id, "owner": main, "target": other], 600)
+    precondition((try? merge(moved, competing)) == nil)
+    let first = try apply(base, .renameBranch, ["repo": main.repoId, "id": lane.branchId, "name": "First"], 700)
+    let second = try apply(base, .renameBranch, ["repo": main.repoId, "id": lane.branchId, "name": "Second"], 800)
+    for (left, right) in [(first, second), (second, first)] {
+      let combined = try merge(left, right).rows[0]["branches"].rows[1]
+      precondition(combined["name"].text == "Second" && combined["nameChangedAt"].integer == 800)
+    }
+    print("Task transfer metadata, concurrent edits, competing destinations and branch rename merge passed")
   }
 
   static func tagMetadata() throws {

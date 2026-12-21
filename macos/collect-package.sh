@@ -5,12 +5,8 @@ mode="$1"
 root="$2"
 out="$3"
 plist="$out/Daypick.app/Contents/Info.plist"
-version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
+version="$(python3 macos/package_version.py "$plist")"
 build="$(plutil -extract CFBundleVersion raw "$plist")"
-if ! [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && "$build" =~ '^[0-9]+(\.[0-9]+){0,2}$' ]]; then
-  print -u2 "版本号或构建号无效。"
-  exit 1
-fi
 name="Daypick-$version-build$build-universal"
 archive=Daypick-macOS.zip
 mkdir assets
@@ -49,6 +45,7 @@ while [[ -e "$dest" || -L "$dest" ]]; do
 done
 mv assets "$dest"
 if [[ "$mode" == release ]]; then
+  if [[ "$version" == *-beta-* ]]; then print "请将 GitHub Release 标记为 Pre-release。"; fi
   print "发布包已验证。请将以下目录中的 5 个文件一起上传到 GitHub Release v$version。"
 else
   print "本地打包完成，共 3 个文件。"

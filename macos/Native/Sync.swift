@@ -543,7 +543,7 @@ struct SyncPanel: View {
         notice = L("请重新输入工作区加密口令。")
       } catch {
         submission = nil
-        if loading { store.showToast(error.localizedDescription, kind: .warning) }
+        if loading || error is GitFailure || error is MemberService.InvalidCredential { store.showSyncFailure(error) }
         else { store.error = error.localizedDescription }
       }
     }

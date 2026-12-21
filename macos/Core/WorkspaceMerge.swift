@@ -87,7 +87,10 @@ final class WorkspaceMerge {
 
   private func mergeBranch(_ before: Value, _ mine: Value, _ theirs: Value) throws -> Value {
     var result = theirs
-    for key in mine.members.map(\.key) where key != "tasks" && key != "taskEdits" {
+    let name = try winner(before, mine, theirs, "name")
+    result["name"] = name["name"]
+    result["nameChangedAt"] = name["nameChangedAt"]
+    for key in mine.members.map(\.key) where !["tasks", "taskEdits", "name", "nameChangedAt"].contains(key) {
       if before[key] == mine[key] { continue }
       guard before[key] == theirs[key] || mine[key] == theirs[key] else { throw conflict }
       result[key] = mine[key]
@@ -154,6 +157,18 @@ final class WorkspaceMerge {
 
   private func mergeLine(_ b: Value, _ l: Value, _ r: Value) throws -> Value {
     var line = try winner(b, l, r, "lineName")
+    let key = "lineArchivedAt"
+    if l[key] != b[key] || r[key] != b[key] {
+      // Do not silently close over work that was absent at confirmation time.
+      let content = ["lineName", "branches", "history", "events", "columns", "columnOrder"]
+      if l[key] != b[key] && r[key] == b[key] && content.contains(where: { r[$0] != b[$0] }) ||
+        r[key] != b[key] && l[key] == b[key] && content.contains(where: { l[$0] != b[$0] }) {
+        throw conflict
+      }
+      if l[key] == b[key] { line[key] = r[key] }
+      else if r[key] == b[key] { line[key] = l[key] }
+      else { line[key] = try timestamp(l[key]) > timestamp(r[key]) ? l[key] : r[key] }
+    }
     let presetKeys = Set((r["tagPresets"].members + l["tagPresets"].members).map(\.key))
     for key in presetKeys.sorted() {
       line["tagPresets"][key] = try winner(b["tagPresets"][key], l["tagPresets"][key], r["tagPresets"][key], "tag")
@@ -186,6 +201,70 @@ final class WorkspaceMerge {
     return line
   }
 
+  // A transfer is one change of ownership, not an independent delete and insert.
+  // Resolve edits to that task once, before the per-branch merge sees the two halves.
+  private struct OwnedTask {
+    let owner: Selection
+    let lineIndex, branchIndex, taskIndex: Int
+    let item, clocks: Value
+
+    var singleTask: Value {
+      ["tasks": .array([item]), "taskEdits": [item.id: clocks]]
+    }
+
+    func replace(in lines: inout [Value], with record: Value) {
+      var branches = lines[lineIndex]["branches"].rows
+      var tasks = branches[branchIndex]["tasks"].rows
+      tasks[taskIndex] = record["tasks"].rows[0]
+      branches[branchIndex]["tasks"] = .array(tasks)
+      branches[branchIndex]["taskEdits"][item.id] = record["taskEdits"][item.id]
+      lines[lineIndex]["branches"] = .array(branches)
+    }
+  }
+
+  private func reconcileTransfers(_ base: [Value], _ local: inout [Value], _ remote: inout [Value]) throws {
+    let prior = Set(base.flatMap { $0["events"].rows }.filter { $0["kind"].text == "移入" }.map(\.id))
+    var moved = [String: Set<String>]()
+    for line in local + remote {
+      for entry in line["events"].rows where entry["kind"].text == "移入" && !prior.contains(entry.id) {
+        moved[line.storyID, default: []].insert(entry["task"].id)
+      }
+    }
+    guard !moved.isEmpty else { return }
+    struct Key: Hashable { let story, task: String }
+    func owners(_ lines: [Value]) throws -> [Key: OwnedTask] {
+      var result = [Key: OwnedTask]()
+      for (i, line) in lines.enumerated() {
+        guard let ids = moved[line.storyID] else { continue }
+        for (j, branch) in line["branches"].rows.enumerated() {
+          let inherited = Set(branch["base"].rows.map(\.id))
+          for (k, item) in branch["tasks"].rows.enumerated() where ids.contains(item.id) && !inherited.contains(item.id) {
+            let key = Key(story: line.storyID, task: item.id)
+            guard result[key] == nil else { throw conflict }
+            result[key] = OwnedTask(owner: Selection(repoId: line.id, branchId: branch.id),
+              lineIndex: i, branchIndex: j, taskIndex: k, item: item, clocks: branch["taskEdits"][item.id])
+          }
+        }
+      }
+      return result
+    }
+    let left = try owners(local), right = try owners(remote)
+    for (key, old) in try owners(base) {
+      guard let a = left[key], let c = right[key] else {
+        if let live = left[key] ?? right[key], live.owner != old.owner { throw conflict }
+        continue
+      }
+      let localMove = a.owner != old.owner, remoteMove = c.owner != old.owner
+      guard localMove || remoteMove else { continue }
+      if localMove && remoteMove && a.owner != c.owner { throw conflict }
+      if (!localMove && a.singleTask == old.singleTask) || (!remoteMove && c.singleTask == old.singleTask) { continue }
+      var merged = try mergeBranch(old.singleTask, a.singleTask, c.singleTask)
+      if !remoteMove { merged["taskEdits"][key.task]["added"] = a.clocks["added"] }
+      a.replace(in: &local, with: localMove ? merged : old.singleTask)
+      c.replace(in: &remote, with: remoteMove ? merged : old.singleTask)
+    }
+  }
+
   func merge(base: Value, local: Value, remote: Value) throws -> Value {
     // Resolve a story rename once, even if the other device created more lines.
     func stories(_ lines: [Value]) -> [Value] {
@@ -195,8 +274,9 @@ final class WorkspaceMerge {
         return ["id": .string(line.storyID), "name": line["name"], "nameChangedAt": line["nameChangedAt"]]
       }
     }
-    let b = try WorkspaceValidation.validate(base), l = try WorkspaceValidation.validate(local)
-    let r = try WorkspaceValidation.validate(remote)
+    let b = try WorkspaceValidation.validate(base)
+    var l = try WorkspaceValidation.validate(local), r = try WorkspaceValidation.validate(remote)
+    try reconcileTransfers(b, &l, &r)
     let names = try combine(stories(b), stories(l), stories(r)) { try self.winner($0, $1, $2, "name") }.byID
     var lines = try combine(b, l, r, resolve: mergeLine)
     var ids = Set<String>()

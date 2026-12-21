@@ -65,6 +65,8 @@ struct GitHubLoginPanel: View {
         Text(L("请使用 %1$@ 授权。GitHub 的 repo 权限可读写该账号有权访问的所有公开和私有仓库。Daypick 只用于你单独授权的仓库。", store.profile.browserAccount.map { store.accountLabel($0, for: store.storyRepository) } ?? ""))
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+      Text(L("offline_access 允许 Daypick 自动续期，令牌仅保存在本机钥匙串中。"))
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let code {
         Text(L("在 GitHub 输入下方验证码并确认授权。请勿分享验证码。"))
           .fixedSize(horizontal: false, vertical: true)

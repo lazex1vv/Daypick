@@ -298,9 +298,8 @@ private final class GitHubSession: NSObject, URLSessionTaskDelegate {
 }
 
 struct MemberService: Sendable {
-  struct InvalidCredential: LocalizedError {
-    var errorDescription: String? { L("GitHub 令牌无效或已过期，请重新验证。") }
-  }
+  typealias InvalidCredential = GitHubOAuth.InvalidCredential
+  let sessions = GitHubSessions()
 
   struct OutgoingInvitationsUnavailable: LocalizedError {
     var errorDescription: String? {
@@ -319,11 +318,22 @@ struct MemberService: Sendable {
   }
 
   func request(
-    _ path: String, token: String, method: String = "GET", accepting: [Int] = [200], apiVersion: String? = nil
+    _ path: String, token: GitHubCredential, method: String = "GET", accepting: [Int] = [200], apiVersion: String? = nil
   ) async throws -> (data: Data, status: Int, more: Bool) {
-    guard token.hasPrefix("gho_"),
-      !token.contains(where: \.isWhitespace)
-    else { throw InvalidCredential() }
+    try Task.checkCancellation()
+    let current = try await sessions.resolve(token, service: self)
+    do {
+      return try await requestOnce(path, token: current, method: method, accepting: accepting, apiVersion: apiVersion)
+    } catch is InvalidCredential {
+      try Task.checkCancellation()
+      let next = try await sessions.resolve(token, service: self, rejected: current)
+      return try await requestOnce(path, token: next, method: method, accepting: accepting, apiVersion: apiVersion)
+    }
+  }
+
+  private func requestOnce(
+    _ path: String, token: String, method: String, accepting: [Int], apiVersion: String?
+  ) async throws -> (data: Data, status: Int, more: Bool) {
     try Task.checkCancellation()
     guard let url = URL(string: "https://api.github.com/" + path) else { throw Issue(L("GitHub 地址无效。")) }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
@@ -367,7 +377,7 @@ struct MemberService: Sendable {
     }
   }
 
-  func pages<Row: Decodable>(_ path: String, token: String, as: Row.Type) async throws -> [Row] {
+  func pages<Row: Decodable>(_ path: String, token: GitHubCredential, as: Row.Type) async throws -> [Row] {
     var result = [Row]()
     for page in 1...100 {
       let response = try await request("\(path)?per_page=100&page=\(page)", token: token)
@@ -379,18 +389,18 @@ struct MemberService: Sendable {
     throw Issue(L("GitHub 列表未能完整加载。"))
   }
 
-  func viewer(token: String) async throws -> GitHubMember {
+  func viewer(token: GitHubCredential) async throws -> GitHubMember {
     let account = try await request("user", token: token)
     let viewer = try JSONDecoder().decode(GitHubMember.self, from: account.data)
     guard viewer.valid else { throw Issue(L("无法确认 GitHub 用户。")) }
     return viewer
   }
 
-  func verifyAccess(to repo: GitHubRepository, token: String) async throws {
+  func verifyAccess(to repo: GitHubRepository, token: GitHubCredential) async throws {
     _ = try await request("repos/\(repo.path)", token: token)
   }
 
-  func load(_ repo: GitHubRepository, token: String) async throws -> MemberDirectory {
+  func load(_ repo: GitHubRepository, token: GitHubCredential) async throws -> MemberDirectory {
     let viewer = try await viewer(token: token)
     let rows = try await pages("repos/\(repo.path)/collaborators", token: token, as: CollaboratorRow.self)
     var roles = [String: String]()
@@ -406,7 +416,7 @@ struct MemberService: Sendable {
       administersRepository: rows.first { $0.id == viewer.id }?.administers)
   }
 
-  func canWriteInvitations(_ repo: GitHubRepository, token: String, directory: MemberDirectory) async throws -> Bool {
+  func canWriteInvitations(_ repo: GitHubRepository, token: GitHubCredential, directory: MemberDirectory) async throws -> Bool {
     guard directory.path.lowercased() == repo.path.lowercased(), directory.administersRepository == true else { return false }
     // A successful invitation listing proves read access only. This read-only API
     // requires repository admin and Administration: write for fine-grained tokens.
@@ -415,13 +425,13 @@ struct MemberService: Sendable {
     return response.status == 200
   }
 
-  func pending(_ repo: GitHubRepository, token: String) async throws -> [RepositoryInvitation] {
+  func pending(_ repo: GitHubRepository, token: GitHubCredential) async throws -> [RepositoryInvitation] {
     var seen = Set<Int64>()
     return try await pages("repos/\(repo.path)/invitations", token: token, as: RepositoryInvitation.self)
       .filter { $0.id > 0 && seen.insert($0.id).inserted }
   }
 
-  func lookup(_ text: String, token: String) async throws -> GitHubMember {
+  func lookup(_ text: String, token: GitHubCredential) async throws -> GitHubMember {
     let login = text.clean.hasPrefix("@") ? String(text.clean.dropFirst()) : text.clean
     guard !login.hasPrefix("github_pat_"), !login.hasPrefix("ghp_"),
       login.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"#, options: .regularExpression) != nil
@@ -434,7 +444,7 @@ struct MemberService: Sendable {
     return account
   }
 
-  fileprivate func apply(_ action: InvitationAction, repo: GitHubRepository, token: String) async throws -> String {
+  fileprivate func apply(_ action: InvitationAction, repo: GitHubRepository, token: GitHubCredential) async throws -> String {
     let path = "repos/\(repo.path)"
     switch action {
     case .send(let user):
@@ -639,7 +649,7 @@ extension Store {
     return result
   }
 
-  func memberToken(for repo: GitHubRepository, allowingInteraction: Bool = true) async throws -> String {
+  func memberToken(for repo: GitHubRepository, allowingInteraction: Bool = true) async throws -> GitHubCredential {
     guard let target = connections.first(where: { $0.repository == repo }),
       let address = target.address, let directory = profile.members(for: target)
     else { throw Issue(L("请先验证 GitHub 身份。")) }
@@ -652,15 +662,12 @@ extension Store {
     return token
   }
 
-  private func readMemberToken(browser: GitHubMember, allowingInteraction: Bool = true) async throws -> String {
+  private func readMemberToken(browser: GitHubMember, allowingInteraction: Bool = true) async throws -> GitHubCredential {
     guard browserAccountForCollaboration?.id == browser.id else {
       throw Issue(L("此仓库的 GitHub 登录授权已失效，请重新验证仓库协作权限。"))
     }
-    let secrets = memberService.browserSecrets
-    let saved: String?
-    do { saved = try await Task.detached { try secrets.read(String(browser.id), allowingInteraction: allowingInteraction) }.value }
-    catch { throw Issue(L("无法从本机钥匙串读取 GitHub 令牌。")) }
-    guard browserAccountForCollaboration?.id == browser.id, let saved, saved.hasPrefix("gho_") else {
+    let saved = try await memberService.browserCredential(for: browser.id, interactive: allowingInteraction)
+    guard browserAccountForCollaboration?.id == browser.id else {
       throw MemberService.InvalidCredential()
     }
     return saved
@@ -725,7 +732,7 @@ extension Store {
     defer { loadingMembersAddress = nil }
     let previous = profile.members(for: target)
     guard let browser = browserAccountForCollaboration else { throw MemberService.InvalidCredential() }
-    let credential: String
+    let credential: GitHubCredential
     if usingBrowserAuthorization {
       guard previous == nil else { throw Issue(L("仓库状态已变更。")) }
       credential = try await readMemberToken(browser: browser)

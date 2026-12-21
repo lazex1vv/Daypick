@@ -135,6 +135,52 @@ extension LocalCommands {
     state.selection = target
   }
 
+  mutating func transferTask(_ fields: [String: Any]) throws {
+    let id: String = try fields.required("id")
+    let owner: Selection = try fields.required("owner")
+    let target: Selection = try fields.required("target")
+    var source = state.space
+    guard state.taskScope.owners[id] == owner,
+      let from = source.branches.firstIndex(where: { $0.id == owner.branchId }),
+      let index = source.branches[from].tasks.firstIndex(where: { $0.id == id })
+    else { throw Issue(L("任务已变更，请重新选择。")) }
+    guard owner != target else { return }
+    let sameLine = source.id == target.repoId
+    let destination = try line(target.repoId)
+    var task = source.branches[from].tasks.remove(at: index)
+    source.events.append(event(owner.branchId, "移出", task.title, task: task))
+    var result = sameLine ? source : state.repos[destination]
+    guard let to = result.branches.firstIndex(where: { $0.id == target.branchId }) else {
+      throw Issue(L("所选主线或支线已不存在"))
+    }
+    guard !result.branches[to].tasks.contains(where: { $0.id == id }),
+      result.branches[to].base?.contains(where: { $0.id == id }) != true,
+      !result.branches.contains(where: { $0.ownTasks.contains { $0.id == id } })
+    else { throw Issue(L("目标线上已有此任务或其历史副本，无法移动。")) }
+    if !sameLine {
+      // Independently created custom lists can have the same name but different IDs.
+      // Never map a custom status onto a renamed built-in completion column.
+      let columns = result.boardColumns
+      if !columns.contains(where: { $0.id == task.status }) {
+        let name = source.boardColumns.column(task.status).name.lowercased()
+        if let match = columns.first(where: { $0.id >= 3 && $0.name.lowercased() == name }) {
+          task.status = match.id
+        } else {
+          try includeColumns(source, in: &result, statuses: [task.status])
+        }
+      }
+      let overview = TaskScope(result, selected: result.branches[0])
+      let status = task.status
+      task.rank = (overview.tasks.lazy.filter { $0.status == status }.map(\.rank).min() ?? 0) - 1
+      replace(source)
+    }
+    result.branches[to].tasks.insert(task, at: 0)
+    result.events.append(event(target.branchId, "移入", task.title, task: task))
+    transfer = (id, owner, target)
+    replace(result)
+    if !sameLine || state.selection.branchId != "main" { state.selection = target }
+  }
+
   mutating func updateTask(_ action: LocalAction, _ fields: [String: Any]) throws {
     let id: String = try fields.required("id")
     var line = state.space

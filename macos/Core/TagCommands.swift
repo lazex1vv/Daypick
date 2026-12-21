@@ -31,7 +31,7 @@ struct TagChange {
 
 extension Workspace {
   fileprivate var presetLine: Space {
-    lines.first { $0.id == space.storyID } ?? lines[0]
+    storyLines.first { $0.id == space.storyID } ?? storyLines[0]
   }
 
   private var presets: [(key: String, tag: TaskTag)] {
@@ -90,7 +90,8 @@ extension LocalCommands {
     tagChange = change
     let byOwner = Dictionary(grouping: target.uses, by: \.owner)
     let presetLine = state.presetLine.id
-    for var line in state.lines {
+    // Story-wide presets stay on the original line even once its tasks are read-only.
+    for var line in state.storyLines where !line.isArchived || line.id == presetLine {
       var changed = false
       if line.id == presetLine && !target.presets.isEmpty {
         var overrides = line.tagPresets ?? [:]

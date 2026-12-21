@@ -73,6 +73,85 @@ enum GitTools {
   }
 }
 
+// Git runs in the C locale. Never surface stderr: it may include URLs or credentials.
+enum GitFailure: LocalizedError {
+  case authorization, httpsCredentials, sshKey, hostKey, denied, notFound
+  case dns, timeout, network, tls, rateLimit, server, cache, revision, read, write
+
+  var errorDescription: String? {
+    switch self {
+    case .authorization: L("GitHub 登录已失效。")
+    case .httpsCredentials: L("GitHub 未接受本机的 HTTPS 凭据。")
+    case .sshKey: L("SSH 验证失败，请检查密钥和仓库权限。")
+    case .hostKey: L("无法验证 GitHub 的 SSH 主机密钥。")
+    case .denied: L("GitHub 拒绝访问，请检查仓库或组织权限。")
+    case .notFound: L("找不到仓库或没有读取权限。")
+    case .dns: L("无法解析 GitHub 地址，请检查网络或 DNS。")
+    case .timeout: L("连接 GitHub 超时，请稍后重试。")
+    case .network: L("无法连接 GitHub，请检查网络或代理。")
+    case .tls: L("无法验证 GitHub 的安全连接，请检查证书或代理。")
+    case .server: L("GitHub 服务暂时不可用，请稍后重试。")
+    case .cache: L("无法读写本机 Git 缓存，请检查磁盘空间和权限。")
+    case .revision: L("找不到同步版本，请确认仓库历史是否已更改。")
+    case .read: L("Git 读取仓库失败，请稍后重试。")
+    case .write: L("Git 提交更新失败，请稍后重试。")
+    case .rateLimit: L("GitHub 请求次数已达上限，请稍后重试。")
+    }
+  }
+
+  static func classify(_ diagnostic: String, operation: String, browserAuth: Bool) -> Self {
+    let text = diagnostic.lowercased()
+    func has(_ patterns: String...) -> Bool { patterns.contains(where: text.contains) }
+    func http(_ code: Int) -> Bool {
+      has("returned error: \(code)", "http \(code)", "http/2 \(code)", "http/1.1 \(code)")
+    }
+    if has("no space left", "disk quota", "read-only file system", "unable to create", "cannot lock ref",
+           "insufficient permission for adding an object", "unable to write", "index.lock") { return .cache }
+    guard ["ls-remote", "fetch", "push"].contains(operation) else { return .cache }
+    if has("host key verification failed", "remote host identification has changed") { return .hostKey }
+    if has("permission denied (publickey", "no supported authentication methods") { return .sshKey }
+    if has("could not resolve host", "could not resolve hostname", "name or service not known") { return .dns }
+    if has("timed out", "timeout", "operation too slow") || http(408) { return .timeout }
+    if has("certificate", "ssl connect error", "tls handshake", "ssl_connect") { return .tls }
+    if http(429) || has("rate limit", "too many requests") { return .rateLimit }
+    if http(404) || has("repository not found") { return .notFound }
+    if http(403) || has("write access to repository not granted", "denied to ", "saml sso") { return .denied }
+    if http(401) || has("authentication failed", "invalid username or token", "bad credentials",
+                        "could not read username", "could not read password", "terminal prompts disabled") {
+      return browserAuth ? .authorization : .httpsCredentials
+    }
+    if has("returned error: 5", "http 5", "internal server error", "service unavailable") { return .server }
+    if has("failed to connect", "couldn't connect", "could not resolve proxy", "network is unreachable",
+           "connection refused", "connection reset", "connection closed", "early eof", "proxy connect",
+           "unable to access") { return .network }
+    if has("not our ref", "unadvertised object", "couldn't find remote ref") { return .revision }
+    return operation == "push" ? .write : .read
+  }
+}
+
+// Drain concurrently with stdout so neither pipe can stall the child.
+private final class GitDiagnostics: @unchecked Sendable {
+  private let finished = DispatchGroup()
+  private var bytes = Data()
+
+  init(_ file: FileHandle) {
+    finished.enter()
+    DispatchQueue.global().async { [self] in
+      defer { finished.leave() }
+      while true {
+        let chunk = file.readData(ofLength: 8192)
+        if chunk.isEmpty { break }
+        bytes.append(chunk.prefix(16384 - bytes.count))
+      }
+    }
+  }
+
+  func read() -> String {
+    finished.wait()
+    return String(decoding: bytes, as: UTF8.self)
+  }
+}
+
 struct GitStore {
   private static let cacheInit = NSLock()
   static let branch = "refs/heads/daypick-sync"
@@ -80,6 +159,7 @@ struct GitStore {
   let folder: URL
   let remote: String
   var browserToken: String?
+  var resolveBrowserToken: (@Sendable (_ rejected: String?) throws -> String)?
 
   #if DAYPICK_TEST
   static func connect(input: String, open: (String) throws -> GitStore) throws
@@ -139,15 +219,36 @@ struct GitStore {
     }
   }
   // Keep authorization out of argv, git config, URLs and the system credential helper.
+  private func usesRemote(_ args: [String]) -> Bool {
+    remote.hasPrefix("https://github.com/") && args.contains(remote)
+      && ["ls-remote", "fetch", "push"].contains(args.first ?? "")
+  }
+
   func browserAuthorization(for args: [String]) -> (option: String, header: String)? {
-    guard let browserToken, remote.hasPrefix("https://github.com/"), args.contains(remote),
-      let operation = args.first, ["ls-remote", "fetch", "push"].contains(operation) else { return nil }
+    guard let browserToken, usesRemote(args) else { return nil }
     let value = Data("x-access-token:\(browserToken)".utf8).base64EncodedString()
     return ("--config-env=http.\(remote).extraHeader=DAYPICK_GIT_AUTH", "Authorization: Basic " + value)
   }
 
   @discardableResult
   private func run(_ args: [String], input: Data? = nil) throws -> Data {
+    try withAuthorization(for: args) { try $0.runOnce(args, input: input) }
+  }
+
+  func withAuthorization<T>(for args: [String], perform: (GitStore) throws -> T) throws -> T {
+    guard usesRemote(args), let resolveBrowserToken else { return try perform(self) }
+    var attempt = self
+    attempt.resolveBrowserToken = nil
+    let token = try resolveBrowserToken(nil)
+    attempt.browserToken = token
+    do { return try perform(attempt) }
+    catch GitFailure.authorization {
+      attempt.browserToken = try resolveBrowserToken(token)
+      return try perform(attempt)
+    }
+  }
+
+  private func runOnce(_ args: [String], input: Data?) throws -> Data {
     let process = Process()
     process.currentDirectoryURL = folder
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -179,7 +280,8 @@ struct GitStore {
       "GIT_AUTHOR_EMAIL": "sync@daypick.invalid", "GIT_COMMITTER_EMAIL": "sync@daypick.invalid",
     ]
     env["SSH_AUTH_SOCK"] = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"]
-    if let authorization = browserAuthorization(for: args) {
+    let authorization = browserAuthorization(for: args)
+    if let authorization {
       env["DAYPICK_GIT_AUTH"] = authorization.header
       process.arguments?.append(authorization.option)
     }
@@ -192,22 +294,15 @@ struct GitStore {
     process.standardError = err
     process.standardInput = input == nil ? FileHandle.nullDevice : stdin.fileHandleForReading
     do { try process.run() } catch { throw Issue(L("请检查本机 Git 和命令行工具是否可用。")) }
-    let errors = DispatchGroup()
-    errors.enter()
-    DispatchQueue.global().async {
-      _ = err.fileHandleForReading.readDataToEndOfFile()
-      errors.leave()
-    }
+    let errors = GitDiagnostics(err.fileHandleForReading)
     if let input {
       try stdin.fileHandleForWriting.write(contentsOf: input)
       try stdin.fileHandleForWriting.close()
     }
     let data = out.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    errors.wait()
     guard process.terminationStatus == 0 else {
-      if args.first == "push" { throw Issue(L("更新失败，请检查仓库写入权限后重试。")) }
-      throw Issue(L("无法读取仓库。请检查地址、网络和本机 GitHub 的 SSH 或 HTTPS 访问权限。"))
+      throw GitFailure.classify(errors.read(), operation: args.first ?? "", browserAuth: authorization != nil)
     }
     return data
   }

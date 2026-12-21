@@ -113,6 +113,10 @@ enum WorkspaceValidation {
       let archives = try unique(line["history"])
       let ids = Set((branches + archives).map(\.id))
       try check(branches.first?.id == "main" && ids.count == branches.count + archives.count)
+      if line["lineArchivedAt"] != .missing {
+        try check(line["lineArchivedAt"].positiveTime && branches.count == 1 &&
+          branches[0]["tasks"].rows.allSatisfy { $0["status"].integer == 2 })
+      }
       for branch in branches + archives {
         try check(branch["name"].text?.isEmpty == false)
         if branch["colorSlot"] != .missing { try check(branch["colorSlot"].positiveTime) }

@@ -78,7 +78,8 @@ struct AppUpdatePanel: View {
           Button(L("使用 %1$@ 读取 Daypick 私有发布", store.accountLabel(account, for: store.storyRepository))) {
             Task {
               do {
-                let value = try await store.verifiedLoginToken(for: account)
+                let credential = try await store.verifiedLoginToken(for: account)
+                let value = try await store.memberService.sessions.resolve(credential, service: store.memberService)
                 try Task.checkCancellation()
                 guard case .appUpdate = store.panel else { return }
                 token = value
@@ -98,6 +99,13 @@ struct AppUpdatePanel: View {
           Button(L("关闭")) { store.panel = nil }.keyboardShortcut(.cancelAction)
           switch phase {
           case .available(let release):
+            if AppVersion(release.tag)?.isBeta == true {
+              Button(L("跳过此版本")) {
+                UpdatePreferences().skip(release.tag)
+                store.availableAppTag = nil
+                store.panel = nil
+              }
+            }
             downloadButton(release)
           case .downloading:
             downloadButton(nil)
@@ -158,7 +166,7 @@ struct AppUpdatePanel: View {
     let source = GitHubUpdate(token: token)
     transfer = Task {
       do {
-        guard let current = AppVersion.installed, let next = AppVersion(release.tag),
+        guard let current = AppVersion.installed, let next = AppVersion(release.tag), current.canUpdate(to: next),
           let value = Bundle.main.object(forInfoDictionaryKey: "DaypickUpdatePublicKey") as? String,
           let key = Data(base64Encoded: value) else { throw UpdateIssue.message(L("此客户端缺少更新配置。")) }
         let (zip, signature) = try await source.download(release)
