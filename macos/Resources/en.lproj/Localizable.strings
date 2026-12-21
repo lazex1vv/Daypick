@@ -867,3 +867,7 @@
 "重新授权" = "Reauthorize";
 "已重新授权，请再次更新。" = "Reauthorized. Sync again to continue.";
 "offline_access 允许 Daypick 自动续期，令牌仅保存在本机钥匙串中。" = "offline_access lets Daypick renew access automatically. Tokens are stored only in the Keychain on this Mac.";
+"按人员筛选" = "Filter by assignee";
+"按人员筛选，已选 %1$@ 人" = "Filter by assignee, %1$@ selected";
+"清除筛选" = "Clear filter";
+"暂无可筛选人员" = "No people to filter by";

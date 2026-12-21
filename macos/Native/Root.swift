@@ -20,6 +20,7 @@ struct Root: View {
   @State private var inspectedID: String?
   @State private var heatDayOnly = false
   @State private var snapshot: TaskSnapshot?
+  @State private var selectedAssignees = Set<Int64>()
   @Environment(\.scenePhase) private var scenePhase
   @State private var disconnecting = false
   @State private var disconnectTarget: SyncInfo?
@@ -161,7 +162,8 @@ struct Root: View {
       + (filtered ? L("，已筛选优先级") : "")
   }
   private func workspace(_ w: Workspace, width: CGFloat) -> some View {
-    let scope = w.taskScope
+    let ids = selectedAssignees
+    let scope = TaskScope(w.space, selected: w.branch, assignees: ids)
     let heatmap = store.page == .heat ? HeatmapTasks(
       scope.tasks, yearOf: store.day, filter: store.filter,
       selectedDay: heatDayOnly ? Clock.key(store.day) : nil) : nil
@@ -180,7 +182,8 @@ struct Root: View {
         .modifier(WorkspaceSurface())
       BoardInspector(
         item: item, owner: item.flatMap { scope.owners[$0.id] },
-        line: w.space, snapshot: right && store.page == .graph ? snapshot : nil, shown: $showDetails,
+        line: w.space, snapshot: right && store.page == .graph && snapshot?.task.matchesAssignees(ids) == true
+          ? snapshot : nil, shown: $showDetails,
         inspectedID: $inspectedID
       ) { task, status in
         guard task.status != status else { return }
@@ -192,6 +195,13 @@ struct Root: View {
         .modifier(WorkspacePanel(shown: right, edge: .leading))
     }
     .onChange(of: w.activeSelection) { snapshot = nil }
+    .onChange(of: w.space.storyID) {
+      selectedAssignees.removeAll()
+    }
+    .onChange(of: store.inbox.viewer?.id) { previous, _ in
+      if let previous { selectedAssignees.remove(previous) }
+    }
+    .onChange(of: ids) { snapshot = nil }
     .onChange(of: store.page) {
       snapshot = nil
       heatDayOnly = false
@@ -216,7 +226,7 @@ struct Root: View {
       Schedule(scope: scope, selectedID: selectedID, inspect: inspect)
     case .graph:
       BranchGraph(
-        space: w.space, selectedID: showDetails ? (snapshot?.task.id ?? item?.id) : nil,
+        space: w.space, assignees: selectedAssignees, selectedID: showDetails ? (snapshot?.task.id ?? item?.id) : nil,
         snapshot: $snapshot, inspect: inspect)
     case .heat:
       if let heatmap {
@@ -274,6 +284,10 @@ struct Root: View {
           .help(left ? L("隐藏边栏") : L("显示边栏"))
           .id(left)
           StoryMenu(workspace: w)
+          if !w.space.isArchived {
+            AssigneeFilter(workspace: w, selected: $selectedAssignees)
+              .id(w.space.storyID)
+          }
         }
       }
       if !w.space.isArchived {

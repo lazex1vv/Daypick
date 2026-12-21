@@ -81,13 +81,13 @@ struct TaskScope {
   private(set) var owners = [String: Selection]()
   private let columnOrder: [Int: Int]
 
-  init(_ line: Space, selected: Branch) {
+  init(_ line: Space, selected: Branch, assignees: Set<Int64> = []) {
     columnOrder = Dictionary(uniqueKeysWithValues: line.boardColumns.enumerated().map { ($1.id, $0) })
     guard !line.isArchived else { return }
     let overview = selected.id == "main"
     var seen = Set<String>()
     for branch in overview ? line.branches : [selected] {
-      for task in branch.ownTasks where seen.insert(task.id).inserted {
+      for task in branch.ownTasks where seen.insert(task.id).inserted && task.matchesAssignees(assignees) {
         tasks.append(task)
         owners[task.id] = Selection(repoId: line.id, branchId: branch.id)
         if overview && branch.id != "main" { origins[task.id] = branch.name }
@@ -105,6 +105,12 @@ struct TaskScope {
       first = task
     }
     return first
+  }
+}
+
+extension Item {
+  func matchesAssignees(_ ids: Set<Int64>) -> Bool {
+    ids.isEmpty || assignees.contains { ids.contains($0.id) }
   }
 }
 struct Archive: Codable, Identifiable {

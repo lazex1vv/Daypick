@@ -65,7 +65,7 @@ struct BranchDetail: Codable, Equatable {
 }
 
 extension Workspace {
-  func detail(overview: Bool) -> BranchDetail {
+  func detail(overview: Bool, assignees: Set<Int64> = []) -> BranchDetail {
     let line = space
     let active = overview ? line.branches : [branch]
     var archived = overview ? line.history.filter { $0.state == "completed" } : []
@@ -94,8 +94,10 @@ extension Workspace {
       guard let task = event.task else { return true }
       return inherited[event.branch]?.contains(task.id) != true
     }
-    let graph = line.timeline(active: active, archived: archived, events: events.filter { inherited[$0.branch] != nil })
-    return BranchDetail(timeline: graph, events: events.reversed().map(\.displayed))
+    let graph = line.timeline(active: active, archived: archived,
+      events: events.filter { inherited[$0.branch] != nil }, assignees: assignees)
+    let visibleEvents = assignees.isEmpty ? events : events.filter { $0.task?.matchesAssignees(assignees) == true }
+    return BranchDetail(timeline: graph, events: visibleEvents.reversed().map(\.displayed))
   }
 }
 
@@ -107,7 +109,9 @@ extension Space {
     let merged, completed: Bool
   }
 
-  func timeline(active: [Branch], archived: [Archive], events: [LogEntry]) -> GraphData {
+  func timeline(active: [Branch], archived: [Archive], events: [LogEntry],
+    assignees: Set<Int64> = []
+  ) -> GraphData {
     var forks = [String: Int](), added = [String: Int]()
     var created = [String: Int64](), first = [String: String]()
     var snapshots = [String: [String: Item]]()
@@ -148,7 +152,8 @@ extension Space {
     for (index, track) in tracks.enumerated() {
       let items = track.id == "main" || track.completed
         ? track.tasks : Array(snapshots[track.id, default: [:]].values)
-      let slots = Dictionary(grouping: items, by: { key($0.id) }).mapValues {
+      let visible = items.filter { $0.matchesAssignees(assignees) }
+      let slots = Dictionary(grouping: visible, by: { key($0.id) }).mapValues {
         $0.sorted { (added[$0.id] ?? .max) < (added[$1.id] ?? .max) }
       }
       dates.formUnion(slots.keys)

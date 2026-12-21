@@ -99,6 +99,25 @@ import Foundation
     print("Main line overview, origin routing, undo and sibling isolation passed")
   }
 
+  private static func checkAssigneeFilter(_ original: Workspace) {
+    var workspace = original
+    let index = workspace.repos.firstIndex { $0.id == workspace.space.id }!
+    let alice = GitHubMember(id: 101, login: "test-alice")
+    let bob = GitHubMember(id: 102, login: "test-bob")
+    let chris = GitHubMember(id: 103, login: "test-chris")
+    workspace.repos[index].branches[0].tasks[0].assignees = [alice, bob]
+    workspace.repos[index].branches[0].tasks[1].assignees = [chris]
+    let expected = Set(workspace.space.tasks.prefix(2).map(\.id))
+    let selection: Set<Int64> = [bob.id, chris.id]
+    let scope = TaskScope(workspace.space, selected: workspace.branch, assignees: selection)
+    precondition(Set(scope.tasks.map(\.id)) == expected)
+    precondition(Set(scope.owners.keys) == expected)
+    precondition(scope.boardItem(nil, filter: -1).map { expected.contains($0.id) } == true)
+    let timeline = workspace.detail(overview: true, assignees: selection).timeline
+    precondition(Set(timeline.rows.flatMap { $0.slots.values.joined().map(\.id) }) == expected)
+    precondition(timeline.rows.map(\.forkKey) == workspace.detail(overview: true).timeline.rows.map(\.forkKey))
+  }
+
   @MainActor static func main() async throws {
     let root = URL(fileURLWithPath: CommandLine.arguments[1])
     try await checkAvatarCache(root: root)
@@ -120,6 +139,7 @@ import Foundation
     try MigrationTests.run(root: root)
     try checkBranchDetails(root: root, original: w.space)
     try checkMainOverview(root: root)
+    checkAssigneeFilter(w)
     precondition(store.change("branch", ["name": "独立分支"]))
     store.draft = "准备评审 明天 11:30 P1 // 评审材料"
     store.add()

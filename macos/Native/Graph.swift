@@ -76,6 +76,7 @@ struct BranchGraph: View {
   @Environment(\.colorScheme) private var scheme
   @EnvironmentObject var store: Store
   let space: Space
+  let assignees: Set<Int64>
   let selectedID: String?
   @Binding var snapshot: TaskSnapshot?
   let inspect: (String) -> Void
@@ -101,6 +102,7 @@ struct BranchGraph: View {
       }.id(store.workspace?.selection)
     }
     .onChange(of: log) { snapshot = nil }
+    .onChange(of: assignees) { if let workspace = store.workspace { load(workspace) } }
     .onChange(of: Localization.shared.language) { if let workspace = store.workspace { load(workspace) } }
     .onReceive(store.$workspace) { workspace in
       if let workspace { load(workspace) }
@@ -158,7 +160,7 @@ struct BranchGraph: View {
   }
 
   func load(_ workspace: Workspace) {
-    let detail = workspace.detail(overview: workspace.selection.branchId == "main")
+    let detail = workspace.detail(overview: workspace.selection.branchId == "main", assignees: assignees)
     layout = GraphLayout(detail.timeline)
     hovered = nil
     events = detail.events
