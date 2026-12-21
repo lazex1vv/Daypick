@@ -1,5 +1,7 @@
 # Daypick for macOS
 
+Place the assignee filter beside the story switcher in the upper-left toolbar. Allow selecting multiple people and show the signed-in GitHub account first in the same list using its regular display name. Show tasks assigned to any selected person across the workspace views, and keep the filter local to the current story.
+
 Before each Git commit in this repository, ask the user which account to use and wait for their choice. Show the available commit names and emails from the effective Git identity and the repository's local identity profiles. Apply the selection to that commit only. Never reuse the previous choice automatically.
 
 Before every commit, including amendments, run the full repository security scan with the selected author and committer identities. Scan every file in the proposed Git tree, including unchanged files, for secrets, private keys, personal information, local configuration, workspace data and backups. Run `make check-staged` and keep the full scan enabled in the local pre-commit hook. Review the staged diff for security issues. If a check fails, is unavailable or cannot finish, stop the commit, resolve the issue and rerun all checks. Repeat the scan after any index or identity change. Never bypass the hook, weaken a rule or print matched secrets.
